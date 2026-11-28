@@ -1,7 +1,7 @@
 # AI HANDOFF - Receptor FX (read this first)
 
 Context file so another AI (e.g. ChatGPT) or developer can continue this project without the original chat.
-Current version: **Prototype v0.1.9**. Last updated 2026-11-28.
+Current version: **Prototype v0.1.10**. Last updated 2026-11-28.
 
 ## 0. The user and how to work with them
 - The owner (GitHub: Yahahahau) writes **Thai**; reply in Thai, keep code/identifiers in English. Works mostly on a **phone** (mobile build of V-Slice), so UI must be touch-friendly.
@@ -91,6 +91,7 @@ Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IM
 - Unresolved list: `docs/DEV_REPORT.txt` section 5 (sound path on Preview 4, ghost insertion into PlayState, ring colours fixed to default FNF lane colours, preview uses default NoteStyle, touch-drag scrolling added in v0.1.7 (untested), fadeInArrows alpha interplay).
 
 ## 7. How to work on it
+0. **Owner rule: every update changes the version number everywhere** - `mod_version` + description/role in `_polymod_meta.json`, the version strings in both `.hxc` files, README/CHANGELOG - and the release is built with `python3 -I tools/package.py . <outdir>`, which names BOTH the zip (`ReceptorFX_v<ver>.zip`) and the folder inside (`Receptor FX v<ver>`). Never ship a zip whose inner folder lacks the version. The mod icon is `Receptor FX/_polymod_icon.png` (owner's art).
 1. Read `Receptor FX/scripts/modules/ReceptorFX.hxc` top to bottom (about 1200 lines); then the Menu module.
 2. If you change a style: edit constants in both `ReceptorFX.hxc` and `tools/showcase_harness/rfxsim.py`, run `python3 tools/showcase_harness/tests/sim_tests.py`.
 3. `python3 tools/static_check.py "Receptor FX" <engine>/source [<engine2>/source ...]` should print `OK`.

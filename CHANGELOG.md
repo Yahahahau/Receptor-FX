@@ -1,4 +1,6 @@
 # Changelog
+## 0.1.10
+- Mod Menu icon (_polymod_icon.png, owner's art). Release folder inside the zip is "Receptor FX v<version>" (tools/package.py), changing every release.
 ## 0.1.9
 - FIX: boxes were invisible on V-Slice v0.9 Feature Preview because loaded pictures are GPU-only there (pixel data disposed, see Paths AssetPath.withPixelData); baking into a bitmap read nothing. Boxes are now FlxSpriteGroups of 9 frame-pieces of the sheet, scaled (no pixel reads). Alpha is set per piece (group alpha unused). Volume fill is re-laid-out, not re-baked.
 - Subtitle no longer wraps. Not run in the game.

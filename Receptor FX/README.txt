@@ -1,9 +1,12 @@
-RECEPTOR FX - Prototype v0.1.9 (experimental)
+RECEPTOR FX - Prototype v0.1.10 (experimental)
 =============================================
 Adds animations to your receptor arrows (the grey arrows you press) in Friday Night Funkin' V-Slice.
 
 INSTALL
-  Copy the "Receptor FX" folder into the game's "mods" folder, then enable it in the Mod Menu.
+  Copy the "Receptor FX v<version>" folder into the game's "mods" folder, then enable it in the Mod Menu.
+  The folder name carries the version and changes with every release: DELETE the old "Receptor FX ..." folder first
+  (two copies would load twice) and enable the new one in the Mod Menu again. Your settings are kept (they are stored
+  in the game's save file, not in the folder).
   No game files are replaced.
 
 HOW TO USE
@@ -37,6 +40,11 @@ STYLES
   LANE CASCADE     - (10) pressing a lane pulses it (~8%); the other lanes answer later the further away they are
                      (50 ms per lane, max ~5%), with smooth scale + slight opacity dip. Visual only.
   Styles 1-5 (OFF ... DIRECTIONAL POP) are unchanged from v0.1.3, same numbers, same saved ids 0-4.
+
+CHANGES IN 0.1.10  (mod icon, versioned folder)
+  - _polymod_icon.png: the mod's icon in the Mod Menu (256 x 256, supplied by the owner).
+  - The folder inside the zip is now named "Receptor FX v<version>" as well as the zip itself (built by tools/package.py
+    from mod_version in _polymod_meta.json).
 
 CHANGES IN 0.1.9  (FIX: the hand-drawn boxes were missing in v0.1.7 / v0.1.8)
   - Cause (seen in a screenshot from V-Slice v0.9 Feature Preview): that engine throws away the pixel data of every

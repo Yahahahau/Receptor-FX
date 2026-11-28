@@ -9,7 +9,7 @@ import funkin.util.ReflectUtil;
 import haxe.Timer;
 
 /**
- * RECEPTOR FX — core (Prototype v0.1.9)
+ * RECEPTOR FX — core (Prototype v0.1.10)
  *
  * Animates the player's receptor arrows when you press them.
  * Purely visual: it only nudges the receptor sprites' x / y / scale after the game has finished its update,

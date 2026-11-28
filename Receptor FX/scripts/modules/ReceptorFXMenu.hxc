@@ -22,7 +22,7 @@ import funkin.util.ReflectUtil;
 import funkin.util.TouchUtil;
 
 /**
- * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.9)
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.10)
  *
  * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
  *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
@@ -1516,7 +1516,7 @@ class ReceptorFXMenu extends Module
 		title.scrollFactor.set(0, 0);
 		addAnim(title, 0, -50, 0.0, 1);
 
-		var sub = makeText(safeL, 28 + title.height + 4, safeR - safeL, "Prototype v0.1.9 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		var sub = makeText(safeL, 28 + title.height + 4, safeR - safeL, "Prototype v0.1.10 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
 		addAnim(sub, 0, -30, 0.08, 1);
 
 		var rowY:Float = sub.y + sub.height + 22;
