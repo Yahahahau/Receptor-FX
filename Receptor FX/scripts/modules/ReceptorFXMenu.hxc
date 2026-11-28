@@ -1,0 +1,1400 @@
+import flixel.FlxCamera;
+import flixel.FlxG;
+import flixel.FlxSprite;
+import flixel.FlxSubState;
+import flixel.text.FlxText;
+import flixel.text.FlxTextBorderStyle;
+import funkin.PlayerSettings;
+import funkin.data.notestyle.NoteStyleRegistry;
+import funkin.modding.module.Module;
+import funkin.modding.module.ModuleHandler;
+import funkin.play.notes.StrumlineNote;
+import funkin.ui.AtlasText;
+import funkin.ui.MusicBeatSubState;
+import funkin.ui.FullScreenScaleMode;
+import funkin.util.ReflectUtil;
+import funkin.util.TouchUtil;
+
+/**
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.4)
+ *
+ * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
+ *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
+ *   Its SIZE is constant, so it looks the same every time you come back to the menu.
+ * - Tap it, click it, or press M to open the panel.
+ * - The panel is drawn on its own camera that sits above every other camera (including the mobile
+ *   Options/Back buttons and other mods' buttons), so nothing can cover it.
+ * - The menu itself doesn't move while the panel is open, so it can't eat your inputs.
+ * - Everything is re-checked every frame: if the button or its camera disappears (state change, another mod
+ *   resetting cameras, ...) it is simply built again. A failure in one step can't stop the button from working.
+ */
+class ReceptorFXMenu extends Module
+{
+	var MAIN_MENU_CLASS:String = "funkin.ui.mainmenu.MainMenuState";
+	var MARGIN:Float = 24;
+	var BTN_TITLE_SIZE:Int = 24;
+	var BTN_DESC_SIZE:Int = 14;
+	var BTN_PAD:Float = 10;
+	var BTN_GAP:Float = 14;
+
+	// Which state we are looking at.
+	var lastState:Dynamic = null;
+	var stateIsMain:Bool = false;
+
+	// Main menu button.
+	var buttonState:Dynamic = null;
+	var buttonCam:Dynamic = null;
+	var buttonBox:FlxSprite = null;
+	var buttonTitle:FlxText = null;
+	var buttonDesc:FlxText = null;
+	var buttonPlaced:Bool = false;
+	var buttonX:Float = 0;
+	var buttonY:Float = 0;
+	var buttonW:Float = 0;
+	var buttonH:Float = 0;
+	var lastMemberCount:Int = -1;
+	var layoutTimer:Float = 0;
+	var healthTimer:Float = 0;
+	var retryTimer:Float = 0;
+	var openBlock:Int = 0;
+
+	// Panel.
+	var panel:FlxSubState = null;
+	var panelCam:Dynamic = null;
+	var panelOwner:Dynamic = null;
+	var panelOpenedFrames:Int = 0;
+	var prevPersistentUpdate:Bool = true;
+	var rowBoxes:Array<FlxSprite> = [];
+	var rowTexts:Array<FlxText> = [];
+	var previewHits:Array<FlxSprite> = [];
+	var descText:FlxText = null;
+	var infoText:FlxText = null;
+	var backBox:FlxSprite = null;
+	var cursor:Int = 0;
+	var styleOnOpen:Int = 0;
+
+	// Preview receptors.
+	var previewNotes:Array<Dynamic> = [];
+	var previewRig:Dynamic = null;
+	var demoTimer:Float = 0;
+	var idleTimer:Float = 0;
+
+	var updateHook:Dynamic = null;
+	var destroyed:Bool = false;
+
+	// Two independent drivers: the FlxG post-update signal and the module's own update event.
+	// If the signal ever stops calling us, the module event takes over (and the other way round).
+	var updateCalls:Int = 0;
+	var lastHookCall:Int = 0;
+	var usingFallback:Bool = false;
+
+	public function new()
+	{
+		super("receptorfx.menu", 60);
+
+		updateHook = function() { onPostUpdate(); };
+		FlxG.signals.postUpdate.add(updateHook);
+	}
+
+	function core():Dynamic
+	{
+		return ModuleHandler.getModule("receptorfx.core");
+	}
+
+	function reportMenuError(message:String):Void
+	{
+		trace("[ReceptorFX] " + message);
+		try
+		{
+			var c = core();
+			if (c != null) c.scriptCall("reportError", [message]);
+		}
+		catch (e:Dynamic) {}
+	}
+
+	// =========================
+	// SMALL BUILDING BLOCKS
+	// =========================
+
+	/** A solid rectangle: a 1x1 pixel scaled up. Plain FlxSprite, nothing shared or cached. */
+	function makeBox(x:Float, y:Float, w:Float, h:Float, color:Int, alpha:Float):FlxSprite
+	{
+		var s = new FlxSprite(0, 0);
+		s.makeGraphic(1, 1, color, true);
+		s.scale.set(w, h);
+		s.updateHitbox();
+		s.setPosition(x, y);
+		s.alpha = alpha;
+		s.scrollFactor.set(0, 0);
+		return s;
+	}
+
+	function setBox(s:FlxSprite, x:Float, y:Float, w:Float, h:Float):Void
+	{
+		s.scale.set(w, h);
+		s.updateHitbox();
+		s.setPosition(x, y);
+	}
+
+	function makeText(x:Float, y:Float, w:Float, text:String, size:Int, color:Int, border:Float):FlxText
+	{
+		var t = new FlxText(x, y, w, text, size);
+		t.setFormat(Paths.font("vcr.ttf"), size, color, "left", FlxTextBorderStyle.OUTLINE, 0xFF000000);
+		t.borderSize = border;
+		t.scrollFactor.set(0, 0);
+		return t;
+	}
+
+	// =========================
+	// FRAME UPDATE (runs after the game's update)
+	// =========================
+
+	function onPostUpdate():Void
+	{
+		lastHookCall = updateCalls;
+		tick(FlxG.elapsed);
+	}
+
+	/** Module update event: only does the work when the post-update signal has gone quiet. */
+	override function onUpdate(event:UpdateScriptEvent):Void
+	{
+		super.onUpdate(event);
+
+		updateCalls++;
+		if (updateCalls - lastHookCall <= 6) return;
+
+		if (!usingFallback)
+		{
+			usingFallback = true;
+			reportMenuError("Post-update hook was silent; driving the menu from module update events instead.");
+		}
+		// Try to bring the signal back (we are on the main thread here).
+		if (updateCalls % 120 == 0 && updateHook != null && !destroyed)
+		{
+			FlxG.signals.postUpdate.remove(updateHook);
+			FlxG.signals.postUpdate.add(updateHook);
+		}
+		tick(event.elapsed);
+	}
+
+	function tick(frameElapsed:Float):Void
+	{
+		if (destroyed) return;
+
+		try
+		{
+			var st:Dynamic = FlxG.state;
+			if (st == null) return;
+
+			if (st != lastState)
+			{
+				// New state: everything we made belonged to the old one and is gone with it.
+				lastState = st;
+				stateIsMain = (ReflectUtil.getClassNameOf(st) == MAIN_MENU_CLASS);
+				forgetState();
+			}
+
+			if (panel != null)
+			{
+				// If somebody else closed our panel, don't stay stuck in "panel mode".
+				if (panelOpenedFrames > 30 && st.subState != panel)
+				{
+					teardownPanel(false);
+				}
+				else
+				{
+					updatePanel(frameElapsed);
+					return;
+				}
+			}
+
+			if (!stateIsMain) return;
+
+			if (openBlock > 0) openBlock--;
+
+			ensureButton(frameElapsed);
+			if (buttonBox == null) return;
+
+			// The button fades in smoothly (frame-rate independent).
+			buttonFade += (1 - buttonFade) * (1 - Math.exp(-9 * frameElapsed));
+			buttonBox.alpha = 0.45 * buttonFade;
+			buttonTitle.alpha = buttonFade;
+			buttonDesc.alpha = buttonFade;
+			if (openBlock > 0 || !menuCanInteract()) return;
+
+			var tapped:Bool = TouchUtil.justPressed && TouchUtil.overlaps(buttonBox, buttonCam);
+			var keyed:Bool = FlxG.keys != null && FlxG.keys.justPressed.M;
+			if (tapped || keyed) openPanel();
+		}
+		catch (e:Dynamic)
+		{
+			reportMenuError("Menu error: " + e);
+			if (panel != null)
+			{
+				try { teardownPanel(true); } catch (e2:Dynamic) {}
+			}
+		}
+	}
+
+	override function onStateChangeEnd(event:StateChangeScriptEvent):Void
+	{
+		super.onStateChangeEnd(event);
+
+		// Make sure we are hooked even if the registration at start-up got lost
+		// (modules can be created on a loading thread). Remove + add also refreshes a stale entry.
+		if (updateHook != null && !destroyed)
+		{
+			FlxG.signals.postUpdate.remove(updateHook);
+			FlxG.signals.postUpdate.add(updateHook);
+		}
+
+		// Build the button right now, whichever driver is alive.
+		tick(0);
+	}
+
+	/** Forget every object that belonged to the previous state. */
+	function forgetState():Void
+	{
+		if (panel != null) teardownPanel(false);
+
+		buttonState = null;
+		buttonCam = null;
+		buttonBox = null;
+		buttonTitle = null;
+		buttonDesc = null;
+		buttonPlaced = false;
+		lastMemberCount = -1;
+		layoutTimer = 0;
+		healthTimer = 0;
+		retryTimer = 0;
+		openBlock = 0;
+	}
+
+	// =========================
+	// MAIN MENU BUTTON
+	// =========================
+
+	function ensureButton(elapsed:Float):Void
+	{
+		try
+		{
+			var st:Dynamic = FlxG.state;
+
+			if (buttonBox != null)
+			{
+				// Cheap check every frame, fuller check a few times per second.
+				var healthy:Bool = (buttonState == st);
+				healthTimer += elapsed;
+				if (healthy && healthTimer >= 0.25)
+				{
+					healthTimer = 0;
+					healthy = buttonCam != null
+						&& FlxG.cameras.list.contains(buttonCam)
+						&& buttonBox.exists
+						&& st.members.indexOf(buttonBox) >= 0;
+					if (healthy && !buttonBox.visible)
+					{
+						buttonBox.visible = true;
+						buttonTitle.visible = true;
+						buttonDesc.visible = true;
+					}
+				}
+
+				if (!healthy) discardButton();
+			}
+
+			if (buttonBox == null)
+			{
+				retryTimer -= elapsed;
+				if (retryTimer > 0) return;
+				retryTimer = 1.0;
+				createButton();
+			}
+
+			// Keep the layout current: other mods or the menu itself may add sprites.
+			layoutTimer += elapsed;
+			if (layoutTimer >= 0.2)
+			{
+				var changed:Bool = st.members.length != lastMemberCount;
+				if (changed || layoutTimer >= 0.5)
+				{
+					layoutTimer = 0;
+					layoutButton(false);
+				}
+			}
+		}
+		catch (e:Dynamic)
+		{
+			reportMenuError("Could not set up the Main Menu button: " + e);
+			discardButton();
+		}
+	}
+
+	function discardButton():Void
+	{
+		try
+		{
+			if (buttonBox != null) FlxG.state.remove(buttonBox, true);
+			if (buttonTitle != null) FlxG.state.remove(buttonTitle, true);
+			if (buttonDesc != null) FlxG.state.remove(buttonDesc, true);
+		}
+		catch (e:Dynamic) {}
+
+		buttonState = null;
+		buttonCam = null;
+		buttonBox = null;
+		buttonTitle = null;
+		buttonDesc = null;
+		buttonPlaced = false;
+		lastMemberCount = -1;
+	}
+
+	function createButton():Void
+	{
+		buttonState = FlxG.state;
+		buttonCam = FlxG.camera;
+
+		buttonBox = makeBox(0, 0, 10, 10, 0xFF000000, 0.45);
+		buttonTitle = makeText(0, 0, 0, "RECEPTOR FX", BTN_TITLE_SIZE, 0xFFFFFFFF, 2);
+		buttonDesc = makeText(0, 0, 0, "Arrow animations", BTN_DESC_SIZE, 0xFFFFFFFF, 1.5);
+
+		buttonBox.cameras = [buttonCam];
+		buttonTitle.cameras = [buttonCam];
+		buttonDesc.cameras = [buttonCam];
+
+		FlxG.state.add(buttonBox);
+		FlxG.state.add(buttonTitle);
+		FlxG.state.add(buttonDesc);
+
+		buttonPlaced = false;
+		buttonFade = 0;
+		layoutTimer = 0;
+		layoutButton(true);
+	}
+
+	function setButtonVisible(value:Bool):Void
+	{
+		if (buttonBox != null) buttonBox.visible = value;
+		if (buttonTitle != null) buttonTitle.visible = value;
+		if (buttonDesc != null) buttonDesc.visible = value;
+	}
+
+	function applySizes(titleSize:Int, descSize:Int):Void
+	{
+		if (buttonTitle.size != titleSize) buttonTitle.size = titleSize;
+		if (buttonDesc.size != descSize) buttonDesc.size = descSize;
+	}
+
+	function layoutButton(force:Bool):Void
+	{
+		try
+		{
+			doLayout(force);
+		}
+		catch (e:Dynamic)
+		{
+			// Never leave the button without a position: use a plain safe spot and say so.
+			reportMenuError("Button layout failed, using a safe spot: " + e);
+			try
+			{
+				var safeLeft:Float = MARGIN + FullScreenScaleMode.gameCutoutSize.x / 2;
+				applySizes(BTN_TITLE_SIZE, BTN_DESC_SIZE);
+				var w:Float = Math.max(buttonTitle.width, buttonDesc.width) + BTN_PAD * 2;
+				var h:Float = buttonTitle.height + buttonDesc.height + BTN_PAD * 3;
+				placeButton(safeLeft, (FlxG.height - h) / 2, w, h);
+			}
+			catch (e2:Dynamic) {}
+		}
+
+		lastMemberCount = FlxG.state.members.length;
+	}
+
+	function placeButton(x:Float, y:Float, w:Float, h:Float):Void
+	{
+		setBox(buttonBox, x, y, w, h);
+		buttonTitle.setPosition(x + BTN_PAD, y + BTN_PAD);
+		buttonDesc.setPosition(x + BTN_PAD, y + BTN_PAD * 2 + buttonTitle.height);
+		buttonX = x;
+		buttonY = y;
+		buttonW = w;
+		buttonH = h;
+		buttonPlaced = true;
+	}
+
+	/**
+	 * Dynamic layout: measure what is really on screen and put the button in the free space on the left.
+	 * - The Main Menu items form a column; the button always stays left of that column's left edge.
+	 * - The button keeps one constant size (it only shrinks if the space really is that tight).
+	 * - Starting at the vertical centre, it slides down/up until it overlaps nothing: mobile buttons,
+	 *   other mods' sprites, and so on.
+	 * - If it is already in a free spot it is left alone, so it never jitters.
+	 */
+	function doLayout(force:Bool):Void
+	{
+		if (buttonBox == null) return;
+
+		var cam:Dynamic = buttonCam;
+		var safeLeft:Float = MARGIN + FullScreenScaleMode.gameCutoutSize.x / 2;
+
+		// 1. Left edge of the menu item column.
+		var menuLeft:Float = FlxG.width / 2;
+		var items:Array<Dynamic> = getMenuItems();
+		for (item in items)
+		{
+			var ir = screenRect(item, cam);
+			if (ir != null && ir.x < menuLeft) menuLeft = ir.x;
+		}
+
+		var obstacles:Array<Dynamic> = [];
+		obstacles.push({x: menuLeft - BTN_GAP, y: -FlxG.height, w: FlxG.width * 2, h: FlxG.height * 3});
+
+		// 2. Everything else that is drawn on screen.
+		for (member in FlxG.state.members)
+		{
+			if (member == null || member == buttonBox || member == buttonTitle || member == buttonDesc) continue;
+			if (!Std.isOfType(member, FlxSprite)) continue;
+			if (!member.exists || !member.visible || member.alpha <= 0.01) continue;
+			var mc:Dynamic = (member.camera != null) ? member.camera : cam;
+			var r = screenRect(member, mc);
+			if (r == null) continue;
+			// Skip full-screen backgrounds.
+			if (r.w > FlxG.width * 0.6 || r.h > FlxG.height * 0.6) continue;
+			obstacles.push(r);
+		}
+
+		// 3. Size: constant, shrinks only if the free space to the left of the menu is really smaller.
+		var maxWidth:Float = menuLeft - BTN_GAP - safeLeft;
+		var titleSize:Int = BTN_TITLE_SIZE;
+		var descSize:Int = BTN_DESC_SIZE;
+		applySizes(titleSize, descSize);
+		while (titleSize > 12 && (Math.max(buttonTitle.width, buttonDesc.width) + BTN_PAD * 2) > maxWidth)
+		{
+			titleSize -= 2;
+			if (descSize > 9) descSize -= 1;
+			applySizes(titleSize, descSize);
+		}
+
+		var boxW:Float = Math.max(buttonTitle.width, buttonDesc.width) + BTN_PAD * 2;
+		var boxH:Float = buttonTitle.height + buttonDesc.height + BTN_PAD * 3;
+
+		// 4. Already in a free spot with the right size? Leave it alone.
+		if (!force && buttonPlaced
+			&& Math.abs(boxW - buttonW) < 0.5 && Math.abs(boxH - buttonH) < 0.5
+			&& !overlapsAny(buttonX, buttonY, buttonW, buttonH, obstacles))
+		{
+			return;
+		}
+
+		// 5. Find a free vertical spot.
+		var x:Float = safeLeft;
+		var y:Float = findFreeY(x, (FlxG.height - boxH) / 2, boxW, boxH, obstacles);
+		if (y < 0)
+		{
+			y = (FlxG.height - boxH) / 2;
+			reportMenuError("No free space for the Main Menu button; placed it at the centre of the left edge.");
+		}
+
+		placeButton(x, y, boxW, boxH);
+	}
+
+	/** Returns a free Y for a w x h box at x, nearest to startY, or -1 when there is none. */
+	function findFreeY(x:Float, startY:Float, w:Float, h:Float, obstacles:Array<Dynamic>):Float
+	{
+		var minY:Float = MARGIN;
+		var maxY:Float = FlxG.height - h - MARGIN;
+		if (startY < minY) startY = minY;
+		if (startY > maxY) startY = maxY;
+
+		var step:Float = 12;
+		var offset:Float = 0;
+		while (offset <= FlxG.height)
+		{
+			var down:Float = startY + offset;
+			if (down <= maxY && !overlapsAny(x, down, w, h, obstacles)) return down;
+			var up:Float = startY - offset;
+			if (up >= minY && !overlapsAny(x, up, w, h, obstacles)) return up;
+			offset += step;
+		}
+		return -1;
+	}
+
+	function overlapsAny(x:Float, y:Float, w:Float, h:Float, obstacles:Array<Dynamic>):Bool
+	{
+		for (r in obstacles)
+		{
+			if (x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y) return true;
+		}
+		return false;
+	}
+
+	function screenRect(obj:Dynamic, cam:Dynamic):Dynamic
+	{
+		try
+		{
+			var b = obj.getScreenBounds(null, cam);
+			if (b == null) return null;
+			var r = {x: b.x, y: b.y, w: b.width, h: b.height};
+			b.put();
+			if (r.w <= 0 || r.h <= 0) return null;
+			return r;
+		}
+		catch (e:Dynamic)
+		{
+			return null;
+		}
+	}
+
+	/** Main menu list items, if this build has them (both v0.8.x and v0.9 do). */
+	function getMenuItems():Array<Dynamic>
+	{
+		var result:Array<Dynamic> = [];
+		try
+		{
+			var list = FlxG.state.menuItems;
+			if (list != null && list.members != null)
+				for (item in list.members)
+					if (item != null) result.push(item);
+		}
+		catch (e:Dynamic) {}
+		return result;
+	}
+
+	/** Only an explicit "no" blocks us; if the flag can't be read we assume the menu is ready. */
+	function menuCanInteract():Bool
+	{
+		if (FlxG.state.subState != null) return false;
+		try
+		{
+			var v:Dynamic = FlxG.state.canInteract;
+			return v != false;
+		}
+		catch (e:Dynamic)
+		{
+			return true;
+		}
+	}
+
+	// =========================
+	// PANEL
+	// =========================
+
+	// Everything that animates when the panel opens/closes is kept in parallel arrays,
+	// so nothing is allocated while animating. Each element has a base position, a slide offset,
+	// a start delay and a target alpha.
+	var animObjs:Array<Dynamic> = [];
+	var animBX:Array<Float> = [];
+	var animBY:Array<Float> = [];
+	var animDX:Array<Float> = [];
+	var animDY:Array<Float> = [];
+	var animDelay:Array<Float> = [];
+	var animAlpha:Array<Float> = [];
+
+	var PANEL_TOTAL:Float = 1.0; // seconds of "open" progress (last element finishes at 0.45 + 0.5 s)
+	var ELEMENT_TIME:Float = 0.5;
+	var panelClock:Float = 0;
+	var panelDir:Int = 1;
+
+	var panelBg:FlxSprite = null;
+	var panelBgIsImage:Bool = false;
+	var panelBgBaseX:Float = 0;
+	var panelBgBaseY:Float = 0;
+	var panelBgBaseScale:Float = 1;
+	var barIdx:Int = -1;
+	var descIdx:Int = -1;
+	var barY:Float = 0;
+	var descFade:Float = 1;
+	var rowYs:Array<Float> = [];
+	var rowCur:Array<Float> = [];
+	var rowAnimIdx:Array<Int> = [];
+	var buttonFade:Float = 0;
+
+	// v0.1.4: scrolling list (10 styles do not always fit), sound controls.
+	var rowH:Float = 58;
+	var listRowY:Float = 0;
+	var visRows:Int = 5;
+	var scrollPos:Float = 0;
+	var barPos:Float = 0;
+	var rowEdge:Array<Float> = [];
+	var trackY:Float = 0;
+	var trackH:Float = 0;
+	var thumbIdx:Int = -1;
+	var trackUpBox:FlxSprite = null;
+	var trackDownBox:FlxSprite = null;
+	var soundToggleBox:FlxSprite = null;
+	var soundOnIdx:Int = -1;
+	var soundOnFade:Float = 0;
+	var soundToggleText:FlxText = null;
+	var volMinusBox:FlxSprite = null;
+	var volPlusBox:FlxSprite = null;
+	var volTestBox:FlxSprite = null;
+	var volFill:FlxSprite = null;
+	var volFillW:Float = 0;
+	var volText:FlxText = null;
+	var lastSoundLabel:String = "";
+	var lastVolLabel:String = "";
+
+	function addP(obj:Dynamic):Dynamic
+	{
+		obj.cameras = [panelCam];
+		panel.add(obj);
+		return obj;
+	}
+
+	/** Adds an object to the panel and registers its open/close animation. Returns its animation index. */
+	function addAnim(obj:Dynamic, dx:Float, dy:Float, delay:Float, alpha:Float):Int
+	{
+		addP(obj);
+		animObjs.push(obj);
+		animBX.push(obj.x);
+		animBY.push(obj.y);
+		animDX.push(dx);
+		animDY.push(dy);
+		animDelay.push(delay);
+		animAlpha.push(alpha);
+		obj.alpha = 0;
+		return animObjs.length - 1;
+	}
+
+	/** A soft card: a faint light border around a dark translucent fill. */
+	function addCard(x:Float, y:Float, w:Float, h:Float, dx:Float, delay:Float):Void
+	{
+		addAnim(makeBox(x - 3, y - 3, w + 6, h + 6, 0xFFFFFFFF, 1), dx, 0, delay, 0.35);
+		addAnim(makeBox(x, y, w, h, 0xFF2B1400, 1), dx, 0, delay, 0.62);
+	}
+
+	/** The panel background picture, scaled to cover the screen. Falls back to a plain colour. */
+	function makePanelBackground():FlxSprite
+	{
+		var bg:FlxSprite = null;
+		try
+		{
+			bg = new FlxSprite(0, 0);
+			bg.loadGraphic(Paths.image("receptorfx/panelbg"));
+			if (bg.graphic == null || bg.frameWidth <= 2) bg = null;
+		}
+		catch (e:Dynamic)
+		{
+			bg = null;
+		}
+
+		if (bg == null)
+		{
+			try
+			{
+				bg = new FlxSprite(0, 0);
+				bg.loadGraphic(Paths.image("receptorfx/panelbg", "shared"));
+				if (bg.graphic == null || bg.frameWidth <= 2) bg = null;
+			}
+			catch (e2:Dynamic)
+			{
+				bg = null;
+			}
+		}
+
+		if (bg == null)
+		{
+			reportMenuError("Panel background image not found (shared/images/receptorfx/panelbg.png); using a plain colour.");
+			bg = makeBox(0, 0, FlxG.width, FlxG.height, 0xFFE9A53D, 1);
+			panelBgIsImage = false;
+			panelBgBaseScale = 1;
+			panelBgBaseX = 0;
+			panelBgBaseY = 0;
+			return bg;
+		}
+
+		panelBgIsImage = true;
+		bg.scrollFactor.set(0, 0);
+		var cover:Float = Math.max(FlxG.width / bg.frameWidth, FlxG.height / bg.frameHeight);
+		bg.scale.set(cover, cover);
+		bg.antialiasing = true;
+		// Scaling happens around the centre, so the un-scaled frame is centred on the screen.
+		bg.x = (FlxG.width - bg.frameWidth) / 2;
+		bg.y = (FlxG.height - bg.frameHeight) / 2;
+		panelBgBaseScale = cover;
+		panelBgBaseX = bg.x;
+		panelBgBaseY = bg.y;
+		return bg;
+	}
+
+	function openPanel():Void
+	{
+		var c = core();
+		if (c == null)
+		{
+			reportMenuError("Core module not loaded, can't open the panel.");
+			return;
+		}
+
+		// A camera of our own, added last so it is drawn above every other camera
+		// (the mobile Options/Back buttons and other mods' buttons live on cameras of their own).
+		panelCam = new FlxCamera();
+		panelCam.bgColor = 0x00000000;
+		FlxG.cameras.add(panelCam, false);
+
+		// Freeze the Main Menu underneath so it doesn't react to our inputs.
+		panelOwner = FlxG.state;
+		prevPersistentUpdate = FlxG.state.persistentUpdate;
+		FlxG.state.persistentUpdate = false;
+		setButtonVisible(false);
+
+		// A MusicBeatSubState sends module update events while it is open, so the panel keeps running
+		// even if the post-update signal doesn't.
+		try
+		{
+			panel = new MusicBeatSubState();
+		}
+		catch (e:Dynamic)
+		{
+			panel = new FlxSubState();
+		}
+		FlxG.state.openSubState(panel);
+		panelOpenedFrames = 0;
+		panelClock = 0;
+		panelDir = 1;
+
+		animObjs = [];
+		animBX = [];
+		animBY = [];
+		animDX = [];
+		animDY = [];
+		animDelay = [];
+		animAlpha = [];
+
+		styleOnOpen = c.scriptCall("getStyle");
+		cursor = styleOnOpen;
+
+		var styleNames:Array<String> = c.styleNames;
+
+		var W:Float = FlxG.width;
+		var H:Float = FlxG.height;
+
+		// Layout from the safe area, so it works on any aspect ratio / notch.
+		var safeL:Float = MARGIN * 2 + FullScreenScaleMode.gameCutoutSize.x / 2;
+		var safeR:Float = W - safeL;
+		var leftW:Float = Math.floor((safeR - safeL) * 0.44);
+		var rightX:Float = safeL + leftW + 64;
+		var rightW:Float = safeR - rightX;
+
+		// Background picture (fades in with a slow zoom-out).
+		panelBg = makePanelBackground();
+		addP(panelBg);
+		panelBg.alpha = 0;
+
+		// Title.
+		var title:AtlasText = new AtlasText(safeL, 28, "RECEPTOR FX", "bold");
+		title.scrollFactor.set(0, 0);
+		addAnim(title, 0, -50, 0.0, 1);
+
+		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.4 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		addAnim(sub, 0, -30, 0.08, 1);
+
+		var rowY:Float = sub.y + sub.height + 22;
+		rowH = 58;
+		var cardX:Float = safeL - 18;
+		var cardY:Float = rowY - 14;
+		var descReserve:Float = 84;
+
+		// How many rows fit between the title and the BACK button. When not all of them fit, the list scrolls
+		// (keys, mouse wheel, tapping a row or the scroll bar) and keeps the selected row in view.
+		var backTop:Float = H - MARGIN - 50 - 8;
+		var availRows:Float = backTop - 14 - cardY - 28 - descReserve;
+		visRows = Std.int(Math.floor(availRows / rowH));
+		if (visRows < 3) visRows = 3;
+		if (visRows > styleNames.length) visRows = styleNames.length;
+		var scrolling:Bool = visRows < styleNames.length;
+		var maxScroll:Float = styleNames.length - visRows;
+		listRowY = rowY;
+		var barW:Float = leftW + 20 - (scrolling ? 8 : 0);
+		var cardH:Float = visRows * rowH + 28 + descReserve;
+
+		// Left card (rows + description) and right cards (preview, sound).
+		addCard(cardX, cardY, leftW + 36, cardH, -90, 0.05);
+		var previewCardH:Float = 246;
+		addCard(rightX - 18, cardY, rightW + 36, previewCardH, 90, 0.1);
+
+		// Selection bar: slides smoothly between rows.
+		rowYs = [];
+		rowEdge = [];
+		scrollPos = clampScroll(cursor - (visRows - 1) / 2, maxScroll);
+		barPos = cursor;
+		barY = listRowY + (barPos - scrollPos) * rowH - 4;
+		barIdx = addAnim(makeBox(safeL - 10, barY, barW, rowH - 8, 0xFFFF9A2E, 1), -90, 0, 0.12, 0.92);
+
+		// Style rows: touch areas (invisible) + labels.
+		rowBoxes = [];
+		rowTexts = [];
+		rowCur = [];
+		rowAnimIdx = [];
+		for (i in 0...styleNames.length)
+		{
+			var rowTop:Float = listRowY + (i - scrollPos) * rowH;
+			rowYs.push(rowTop - 4);
+			rowEdge.push(1.0);
+			rowBoxes.push(makeBox(safeL - 10, rowTop - 4, barW, rowH - 8, 0xFFFFFFFF, 0));
+
+			var label = makeText(safeL + 6, rowTop + 6, 0, styleNames[i], 34, 0xFFFFFFFF, 2);
+			var a:Int = addAnim(label, -90, 0, 0.14 + Math.min(i, visRows) * 0.05, 1);
+			rowTexts.push(label);
+			rowAnimIdx.push(a);
+			rowCur.push(i == cursor ? 1.0 : 0.6);
+		}
+
+		// Scroll bar (only when the list is longer than the card).
+		thumbIdx = -1;
+		trackUpBox = null;
+		trackDownBox = null;
+		if (scrolling)
+		{
+			var trackX:Float = safeL + leftW + 8;
+			trackY = cardY + 14;
+			trackH = visRows * rowH - 14;
+			addAnim(makeBox(trackX, trackY, 5, trackH, 0xFFFFFFFF, 1), 0, 0, 0.3, 0.18);
+			thumbIdx = addAnim(makeBox(trackX, trackY, 5, 30, 0xFFFF9A2E, 1), 0, 0, 0.3, 0.95);
+			trackUpBox = makeBox(trackX - 14, trackY, 34, trackH / 2, 0xFFFFFFFF, 0);
+			trackDownBox = makeBox(trackX - 14, trackY + trackH / 2, 34, trackH / 2, 0xFFFFFFFF, 0);
+		}
+
+		var descText2 = makeText(safeL + 6, rowY + visRows * rowH + 10, leftW - 12, "", 18, 0xFFFFFFFF, 1.5);
+		descText = descText2;
+		descIdx = addAnim(descText, 0, 24, 0.4, 1);
+		descFade = 0;
+
+		// Preview receptors (the game's real receptor sprites, default note style), inside the right card.
+		addAnim(makeText(rightX, rowY - 4, rightW, "PREVIEW - press your note keys or tap an arrow", 16, 0xFFFFFFFF, 1.5), 0, -20, 0.2, 1);
+
+		previewNotes = [];
+		previewHits = [];
+		previewRig = null;
+		try
+		{
+			var noteStyle = NoteStyleRegistry.instance.fetchEntry(Constants.DEFAULT_NOTE_STYLE);
+			var notes:Array<Dynamic> = [];
+			for (dir in 0...4)
+			{
+				var note = new StrumlineNote(noteStyle, true, dir);
+				note.scrollFactor.set(0, 0);
+				notes.push(note);
+			}
+
+			// Four equal slots that always fit the column; the arrows' frames may overlap a little,
+			// the arrows themselves don't, and taps use the slots, not the overlapping frames.
+			var slot:Float = Math.min(rightW / 4, notes[0].width + 12);
+			var startX:Float = rightX + (rightW - slot * 4) / 2;
+			var noteY:Float = rowY + 44;
+			for (dir in 0...4)
+			{
+				var n = notes[dir];
+				n.x = startX + dir * slot + (slot - n.width) / 2;
+				n.y = noteY;
+				addP(n);
+				n.alpha = 0; // faded in by applyPanelAnim; never moved, so it can't disturb the animation rig
+				previewNotes.push(n);
+
+				previewHits.push(makeBox(startX + dir * slot, noteY - 10, slot, n.height + 20, 0xFFFFFFFF, 0));
+			}
+			previewRig = c.scriptCall("makeRig", [previewNotes]);
+			// Ghosts / rings for Echo Trace and Shockwave: drawn right behind the preview arrows, on the panel camera.
+			c.scriptCall("attachEffects", [previewRig, panel, previewNotes[0], [panelCam]]);
+		}
+		catch (e:Dynamic)
+		{
+			c.scriptCall("reportError", ["Preview receptors unavailable: " + e]);
+			previewNotes = [];
+			previewHits = [];
+		}
+
+		// Sound card (under the preview).
+		var soundY:Float = cardY + previewCardH + 16;
+		var soundH:Float = 168;
+		addCard(rightX - 18, soundY, rightW + 36, soundH, 90, 0.16);
+		addAnim(makeText(rightX, soundY + 8, rightW, "PRESS SOUND  (real FNF click sound)", 16, 0xFFFFFFFF, 1.5), 0, -20, 0.24, 1);
+
+		var btnH:Float = 34;
+		var y1:Float = soundY + 36;
+		var y2:Float = y1 + btnH + 8;
+		var y3:Float = y2 + btnH + 8;
+		var smallW:Float = 44;
+
+		// ON/OFF toggle.
+		addAnim(makeBox(rightX, y1, rightW, btnH, 0xFF4A2600, 1), 40, 0, 0.26, 0.95);
+		soundOnIdx = addAnim(makeBox(rightX, y1, rightW, btnH, 0xFFFF9A2E, 1), 40, 0, 0.26, 0.95);
+		soundToggleText = makeText(rightX, y1 + 5, rightW, "", 20, 0xFFFFFFFF, 1.5);
+		soundToggleText.alignment = "center";
+		addAnim(soundToggleText, 40, 0, 0.28, 1);
+		soundToggleBox = makeBox(rightX, y1, rightW, btnH, 0xFFFFFFFF, 0);
+
+		// Volume: [ - ]  [ bar ]  [ + ]
+		volFillW = rightW - smallW * 2 - 16;
+		addAnim(makeBox(rightX, y2, smallW, btnH, 0xFF4A2600, 1), 40, 0, 0.3, 0.95);
+		var minusText = makeText(rightX, y2 + 2, smallW, "-", 28, 0xFFFFFFFF, 1.5);
+		minusText.alignment = "center";
+		addAnim(minusText, 40, 0, 0.32, 1);
+		volMinusBox = makeBox(rightX, y2, smallW, btnH, 0xFFFFFFFF, 0);
+		addAnim(makeBox(rightX + smallW + 8, y2, volFillW, btnH, 0xFF4A2600, 1), 40, 0, 0.3, 0.95);
+		volFill = makeBox(rightX + smallW + 8, y2, volFillW * 0.5, btnH, 0xFFFF9A2E, 1);
+		addAnim(volFill, 40, 0, 0.3, 0.95);
+		volText = makeText(rightX + smallW + 8, y2 + 5, volFillW, "", 20, 0xFFFFFFFF, 1.5);
+		volText.alignment = "center";
+		addAnim(volText, 40, 0, 0.32, 1);
+		addAnim(makeBox(rightX + rightW - smallW, y2, smallW, btnH, 0xFF4A2600, 1), 40, 0, 0.3, 0.95);
+		var plusText = makeText(rightX + rightW - smallW, y2 + 2, smallW, "+", 28, 0xFFFFFFFF, 1.5);
+		plusText.alignment = "center";
+		addAnim(plusText, 40, 0, 0.32, 1);
+		volPlusBox = makeBox(rightX + rightW - smallW, y2, smallW, btnH, 0xFFFFFFFF, 0);
+
+		// Preview button.
+		addAnim(makeBox(rightX, y3, rightW, btnH, 0xFF4A2600, 1), 40, 0, 0.34, 0.95);
+		var testText = makeText(rightX, y3 + 5, rightW, "PREVIEW SOUND  (P)", 20, 0xFFFFFFFF, 1.5);
+		testText.alignment = "center";
+		addAnim(testText, 40, 0, 0.36, 1);
+		volTestBox = makeBox(rightX, y3, rightW, btnH, 0xFFFFFFFF, 0);
+		lastSoundLabel = "";
+		lastVolLabel = "";
+		soundOnFade = c.scriptCall("getSoundEnabled") ? 1.0 : 0.0;
+
+		// Back button (a small card).
+		var backLabel = makeText(safeL + 14, H - MARGIN - 50, 0, "BACK", 34, 0xFFFFFFFF, 2);
+		var bx:Float = backLabel.x - 14;
+		var by:Float = backLabel.y - 8;
+		var bw:Float = backLabel.width + 28;
+		var bh:Float = backLabel.height + 16;
+		addCard(bx, by, bw, bh, 0, 0.45);
+		addAnim(backLabel, 0, 40, 0.45, 1);
+		backBox = makeBox(bx, by, bw, bh, 0xFFFFFFFF, 0);
+
+		infoText = makeText(rightX, H - MARGIN - 80, rightW, "", 14, 0xFFFFFFFF, 1.5);
+		addAnim(infoText, 0, 0, 0.45, 1);
+
+		demoTimer = 0;
+		idleTimer = 0;
+
+		refreshRows(true);
+		applyPanelAnim();
+	}
+
+	function refreshRows(first:Bool):Void
+	{
+		var c = core();
+		if (c == null) return;
+
+		var descriptions:Array<String> = c.styleDescriptions;
+		descText.text = descriptions[cursor];
+		if (!first) descFade = 0; // the description fades in again whenever the choice changes
+
+		var err:String = c.lastError;
+		if (err != null && err.length > 140) err = err.substr(0, 140) + "...";
+		infoText.text = "UP/DOWN or tap: choose (applies live)\nT: sound on/off   V: volume   P: test sound\nENTER/BACK or tap BACK: save & close\n"
+			+ "Engine: " + c.scriptCall("engineLabel")
+			+ ((err != null && err != "") ? ("\nLast error: " + err) : "");
+		// Keep the info block glued to the bottom edge however many lines it has.
+		infoText.y = FlxG.height - MARGIN - infoText.height;
+		for (i in 0...animObjs.length)
+			if (animObjs[i] == infoText) animBY[i] = infoText.y;
+	}
+
+	/** Positions/fades every registered element from the open/close clock (ease-out, staggered). */
+	function applyPanelAnim():Void
+	{
+		for (i in 0...animObjs.length)
+		{
+			var t:Float = (panelClock - animDelay[i]) / ELEMENT_TIME;
+			if (t < 0) t = 0;
+			if (t > 1) t = 1;
+			var inv:Float = 1 - t;
+			var e:Float = 1 - inv * inv * inv;
+			var o:Dynamic = animObjs[i];
+			o.setPosition(animBX[i] + animDX[i] * (1 - e), animBY[i] + animDY[i] * (1 - e));
+			o.alpha = animAlpha[i] * e;
+		}
+
+		var bt:Float = panelClock / 0.4;
+		if (bt > 1) bt = 1;
+		var binv:Float = 1 - bt;
+		var be:Float = 1 - binv * binv * binv;
+		if (panelBg != null)
+		{
+			panelBg.alpha = be;
+			if (panelBgIsImage)
+			{
+				var s:Float = panelBgBaseScale * (1 + 0.06 * (1 - be));
+				panelBg.scale.set(s, s);
+			}
+		}
+
+		var nt:Float = (panelClock - 0.3) / ELEMENT_TIME;
+		if (nt < 0) nt = 0;
+		if (nt > 1) nt = 1;
+		var ninv:Float = 1 - nt;
+		var ne:Float = 1 - ninv * ninv * ninv;
+		for (n in previewNotes) n.alpha = ne;
+	}
+
+	function updatePanel(elapsed:Float):Void
+	{
+		var c = core();
+		if (c == null)
+		{
+			closePanel(true);
+			return;
+		}
+
+		// Ignore the tap/key that opened the panel.
+		panelOpenedFrames++;
+
+		// Open / close clock. Closing runs backwards, three times as fast.
+		if (panelDir > 0)
+		{
+			panelClock += elapsed;
+			if (panelClock > PANEL_TOTAL) panelClock = PANEL_TOTAL;
+		}
+		else
+		{
+			panelClock -= elapsed * 3;
+			if (panelClock <= 0)
+			{
+				panelClock = 0;
+				applyPanelAnim();
+				teardownPanel(true);
+				return;
+			}
+		}
+
+		// Smooth selection bar, list scrolling, row emphasis and description fade (frame-rate independent).
+		var k:Float = 1 - Math.exp(-16 * elapsed);
+		var maxScroll:Float = rowTexts.length - visRows;
+		var scrollTarget:Float = clampScroll(cursor - (visRows - 1) / 2, maxScroll);
+		scrollPos += (scrollTarget - scrollPos) * k;
+		barPos += (cursor - barPos) * k;
+		layoutRows(maxScroll);
+		for (i in 0...rowCur.length)
+		{
+			var target:Float = (i == cursor) ? 1.0 : 0.6;
+			rowCur[i] += (target - rowCur[i]) * k;
+			animAlpha[rowAnimIdx[i]] = rowCur[i] * rowEdge[i];
+		}
+		descFade += (1 - descFade) * (1 - Math.exp(-10 * elapsed));
+		animAlpha[descIdx] = descFade;
+
+		var inputReady:Bool = panelOpenedFrames > 1 && panelDir > 0 && panelClock > 0.45;
+		var controls = PlayerSettings.player1.controls;
+
+		if (inputReady)
+		{
+			var newCursor:Int = cursor;
+			if (controls.UI_UP_P) newCursor--;
+			if (controls.UI_DOWN_P) newCursor++;
+			try
+			{
+				if (FlxG.mouse.wheel > 0) newCursor--;
+				else if (FlxG.mouse.wheel < 0) newCursor++;
+			}
+			catch (e:Dynamic) {}
+
+			if (TouchUtil.justPressed)
+			{
+				for (i in 0...rowBoxes.length)
+					if (rowEdge[i] > 0.5 && TouchUtil.overlaps(rowBoxes[i], panelCam)) newCursor = i;
+
+				// Scroll bar: upper half = page up, lower half = page down.
+				if (trackUpBox != null && TouchUtil.overlaps(trackUpBox, panelCam)) newCursor = cursor - (visRows - 1);
+				if (trackDownBox != null && TouchUtil.overlaps(trackDownBox, panelCam)) newCursor = cursor + (visRows - 1);
+
+				// Sound controls.
+				if (soundToggleBox != null && TouchUtil.overlaps(soundToggleBox, panelCam)) toggleSound(c);
+				if (volMinusBox != null && TouchUtil.overlaps(volMinusBox, panelCam)) changeVolume(c, -0.1);
+				if (volPlusBox != null && TouchUtil.overlaps(volPlusBox, panelCam)) changeVolume(c, 0.1);
+				if (volTestBox != null && TouchUtil.overlaps(volTestBox, panelCam)) c.scriptCall("playPressSound", [true]);
+			}
+
+			// Keyboard shortcuts for the sound card.
+			try
+			{
+				if (FlxG.keys.justPressed.T) toggleSound(c);
+				if (FlxG.keys.justPressed.V) changeVolume(c, c.scriptCall("getSoundVolume") >= 0.99 ? -1.0 : 0.1);
+				if (FlxG.keys.justPressed.P) c.scriptCall("playPressSound", [true]);
+			}
+			catch (e:Dynamic) {}
+
+			// Paging with the scroll bar must not wrap around; the arrow keys do.
+			var wrapOK:Bool = controls.UI_UP_P || controls.UI_DOWN_P;
+			if (newCursor < 0) newCursor = wrapOK ? rowTexts.length - 1 : 0;
+			if (newCursor >= rowTexts.length) newCursor = wrapOK ? 0 : rowTexts.length - 1;
+
+			if (newCursor != cursor)
+			{
+				cursor = newCursor;
+				c.scriptCall("setStyle", [cursor, false]); // live, saved on close
+				releasePreview();
+				refreshRows(false);
+			}
+
+			var tappedBack:Bool = TouchUtil.justPressed && backBox != null && TouchUtil.overlaps(backBox, panelCam);
+			if (controls.ACCEPT || controls.BACK || tappedBack)
+			{
+				closePanel(false);
+			}
+		}
+
+		updateSoundCard(c, elapsed);
+		updatePreview(elapsed, controls, c);
+		applyPanelAnim();
+	}
+
+	function clampScroll(v:Float, maxScroll:Float):Float
+	{
+		if (v > maxScroll) v = maxScroll;
+		if (v < 0) v = 0;
+		return v;
+	}
+
+	/** Positions the rows, the selection bar and the scroll thumb from the (smoothed) scroll position. */
+	function layoutRows(maxScroll:Float):Void
+	{
+		for (i in 0...rowTexts.length)
+		{
+			var slot:Float = i - scrollPos;
+			var top:Float = listRowY + slot * rowH;
+
+			// Fully visible inside the card, fading out over the first/last bit of a neighbouring row.
+			var topFade:Float = (slot + 0.9) / 0.9;
+			var bottomFade:Float = (visRows - slot - 0.1) / 0.9;
+			var edge:Float = Math.min(topFade, bottomFade);
+			if (edge < 0) edge = 0;
+			if (edge > 1) edge = 1;
+			rowEdge[i] = edge;
+
+			animBY[rowAnimIdx[i]] = top + 6;
+			rowBoxes[i].y = top - 4;
+			rowTexts[i].visible = edge > 0.01;
+		}
+
+		var barSlot:Float = barPos - scrollPos;
+		barY = listRowY + barSlot * rowH - 4;
+		animBY[barIdx] = barY;
+		var barEdge:Float = Math.min((barSlot + 0.9) / 0.9, (visRows - barSlot - 0.1) / 0.9);
+		if (barEdge < 0) barEdge = 0;
+		if (barEdge > 1) barEdge = 1;
+		animAlpha[barIdx] = 0.92 * barEdge;
+
+		if (thumbIdx >= 0 && maxScroll > 0)
+		{
+			var thumbH:Float = Math.max(26, trackH * visRows / rowTexts.length);
+			var thumb:Dynamic = animObjs[thumbIdx];
+			thumb.scale.y = thumbH;
+			thumb.updateHitbox();
+			animBY[thumbIdx] = trackY + (trackH - thumbH) * (scrollPos / maxScroll);
+		}
+	}
+
+	function toggleSound(c:Dynamic):Void
+	{
+		var nowOn:Bool = !c.scriptCall("getSoundEnabled");
+		c.scriptCall("setSound", [nowOn, c.scriptCall("getSoundVolume"), false]);
+		if (nowOn) c.scriptCall("playPressSound", [true]);
+	}
+
+	/** delta in 0.1 steps; a delta of -1 wraps the volume back to 10%. */
+	function changeVolume(c:Dynamic, delta:Float):Void
+	{
+		var vol:Float = c.scriptCall("getSoundVolume");
+		vol = (delta <= -0.99) ? 0.1 : vol + delta;
+		if (vol < 0) vol = 0;
+		if (vol > 1) vol = 1;
+		c.scriptCall("setSound", [c.scriptCall("getSoundEnabled"), vol, false]);
+		c.scriptCall("playPressSound", [true]);
+	}
+
+	function updateSoundCard(c:Dynamic, elapsed:Float):Void
+	{
+		if (soundToggleText == null) return;
+
+		var on:Bool = c.scriptCall("getSoundEnabled");
+		var vol:Float = c.scriptCall("getSoundVolume");
+
+		var label:String = on ? "SOUND: ON   (T)" : "SOUND: OFF   (T)";
+		if (label != lastSoundLabel) { soundToggleText.text = label; lastSoundLabel = label; }
+
+		var volLabel:String = "VOLUME " + Std.int(Math.round(vol * 100)) + "%   (V)";
+		if (volLabel != lastVolLabel) { volText.text = volLabel; lastVolLabel = volLabel; }
+
+		// The bar's fill and the toggle's orange layer follow the settings smoothly.
+		var w:Float = Math.max(0.001, volFillW * vol);
+		volFill.scale.x = w;
+		volFill.updateHitbox();
+
+		soundOnFade += ((on ? 1.0 : 0.0) - soundOnFade) * (1 - Math.exp(-14 * elapsed));
+		animAlpha[soundOnIdx] = 0.95 * soundOnFade;
+	}
+
+	function updatePreview(elapsed:Float, controls:Dynamic, c:Dynamic):Void
+	{
+		if (previewRig == null || previewNotes.length < 4 || previewHits.length < 4) return;
+
+		var keyHeld:Array<Bool> = [controls.NOTE_LEFT, controls.NOTE_DOWN, controls.NOTE_UP, controls.NOTE_RIGHT];
+		var anyUser:Bool = false;
+		var touching:Bool = TouchUtil.pressed;
+
+		for (i in 0...4)
+		{
+			var held:Bool = keyHeld[i];
+			if (!held && touching && TouchUtil.overlaps(previewHits[i], panelCam)) held = true;
+			if (held) anyUser = true;
+			previewRig.held[i] = held;
+		}
+
+		if (anyUser)
+		{
+			idleTimer = 0;
+			demoTimer = 0;
+		}
+		else
+		{
+			idleTimer += elapsed;
+			// Auto demo after a short idle: press each arrow in turn.
+			if (idleTimer > 1.2)
+			{
+				demoTimer += elapsed;
+				var slotTime:Float = 0.32;
+				var cycle:Int = Std.int(demoTimer / slotTime);
+				var dir:Int = cycle % 5; // 4 arrows + a short pause
+				var inSlot:Float = demoTimer - cycle * slotTime;
+				for (i in 0...4) previewRig.held[i] = (i == dir && inSlot < 0.18);
+			}
+		}
+
+		// Show the real press animation of the receptor too.
+		for (i in 0...4)
+		{
+			var note = previewNotes[i];
+			var wasHeld:Bool = previewRig.prevHeld[i];
+			if (previewRig.held[i] && !wasHeld) note.playPress();
+			else if (!previewRig.held[i] && wasHeld) note.playStatic();
+		}
+
+		// The press sound follows what the player does, not the idle demo (which would click all the time).
+		previewRig.sound = anyUser;
+
+		c.scriptCall("stepRig", [previewRig, elapsed, c.scriptCall("getStyle")]);
+	}
+
+	function releasePreview():Void
+	{
+		var c = core();
+		if (c != null && previewRig != null) c.scriptCall("releaseRig", [previewRig]);
+		for (note in previewNotes) note.playStatic();
+	}
+
+	/** Saves the choice and closes: with the closing animation, or at once when `immediate`. */
+	function closePanel(immediate:Bool):Void
+	{
+		if (panel == null) return;
+
+		var c = core();
+		if (c != null && panelDir > 0)
+		{
+			// Save once, on close.
+			c.scriptCall("setStyle", [c.scriptCall("getStyle"), true]);
+		}
+
+		if (immediate)
+		{
+			teardownPanel(true);
+			return;
+		}
+
+		panelDir = -1;
+	}
+
+	/** Puts everything back the way it was. Safe to call at any time, in any state. */
+	function teardownPanel(closeSub:Bool):Void
+	{
+		var p = panel;
+		panel = null;
+
+		try { releasePreview(); } catch (e:Dynamic) {}
+		try
+		{
+			var core0 = core();
+			if (core0 != null && previewRig != null) core0.scriptCall("destroyRig", [previewRig]);
+		}
+		catch (e:Dynamic) {}
+		previewRig = null;
+		rowEdge = [];
+		trackUpBox = null;
+		trackDownBox = null;
+		soundToggleBox = null;
+		soundToggleText = null;
+		volMinusBox = null;
+		volPlusBox = null;
+		volTestBox = null;
+		volFill = null;
+		volText = null;
+		thumbIdx = -1;
+		soundOnIdx = -1;
+		previewNotes = [];
+		previewHits = [];
+		rowBoxes = [];
+		rowTexts = [];
+		backBox = null;
+		descText = null;
+		infoText = null;
+		panelBg = null;
+		animObjs = [];
+		animBX = [];
+		animBY = [];
+		animDX = [];
+		animDY = [];
+		animDelay = [];
+		animAlpha = [];
+		rowYs = [];
+		rowCur = [];
+		rowAnimIdx = [];
+
+		if (p != null && closeSub)
+		{
+			try
+			{
+				if (FlxG.state.subState == p) FlxG.state.closeSubState();
+				else p.close();
+			}
+			catch (e:Dynamic)
+			{
+				try { p.close(); } catch (e2:Dynamic) {}
+			}
+		}
+
+		try
+		{
+			if (panelCam != null && FlxG.cameras.list.contains(panelCam)) FlxG.cameras.remove(panelCam, true);
+		}
+		catch (e:Dynamic) {}
+		panelCam = null;
+
+		// Only hand persistentUpdate back to the state we took it from (never to a different, newer state).
+		try
+		{
+			if (panelOwner != null && panelOwner == FlxG.state) FlxG.state.persistentUpdate = prevPersistentUpdate;
+		}
+		catch (e:Dynamic) {}
+		panelOwner = null;
+
+		// The Main Menu button fades back in.
+		buttonFade = 0;
+		setButtonVisible(true);
+
+		// A tap that closed the panel must not also re-open it.
+		openBlock = 3;
+	}
+
+	override function onDestroy(event:ScriptEvent):Void
+	{
+		super.onDestroy(event);
+
+		destroyed = true;
+		if (panel != null)
+		{
+			try { closePanel(true); } catch (e:Dynamic) {}
+		}
+		if (updateHook != null) FlxG.signals.postUpdate.remove(updateHook);
+	}
+}

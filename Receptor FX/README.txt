@@ -1,0 +1,134 @@
+RECEPTOR FX - Prototype v0.1.4 (experimental)
+=============================================
+Adds animations to your receptor arrows (the grey arrows you press) in Friday Night Funkin' V-Slice.
+
+INSTALL
+  Copy the "Receptor FX" folder into the game's "mods" folder, then enable it in the Mod Menu.
+  No game files are replaced.
+
+HOW TO USE
+  Main Menu -> "RECEPTOR FX" button on the left (tap / click, or press M on a keyboard).
+  - UP/DOWN, mouse wheel or tap a row : choose a style (it applies immediately; you can watch the preview)
+    The list has 10 styles and scrolls when they don't all fit (scroll bar on the right edge of the card:
+    tap its upper / lower half to page up / down).
+  - Press your note keys or tap the preview arrows : try it out
+  - PRESS SOUND card (under the preview): ON/OFF toggle, volume - / +, PREVIEW SOUND.
+    Keyboard: T = sound on/off, V = volume +10% (wraps to 10%), P = play the sound once.
+  - ENTER / ESC / tap BACK : save and close
+  The settings are saved in the game's save file (mod options "receptor-fx": style, soundEnabled, soundVolume).
+  Saves from v0.1.0 - v0.1.3 load fine: sound defaults to OFF at 50%.
+
+STYLES
+  OFF              - vanilla behaviour, receptors aren't touched
+  PRESS DOWN       - the arrow sinks a little and shrinks while held
+  DIRECTIONAL      - the arrow slides in the direction it points
+  BOUNCE           - squash & stretch on every press, springy settle
+  DIRECTIONAL POP  - slides toward its direction with a small pop in size
+  IMPACT RECOIL    - (6) pulls back against its direction, snaps forward past rest (~8 px), settles with a damped spring
+  ORBIT SNAP       - (7) quick flick: turns about its own centre (~20 degrees, direction-dependent sign/size) while
+                     travelling a short arc, reverses and settles; position is derived from the angle, so it cannot drift
+  ECHO TRACE       - (8) 3 faint ghost copies of the arrow (its own atlas frames) chase it with softer springs and are
+                     only visible while it moves
+  SHOCKWAVE        - (9) thin lane-coloured ring expands from the arrow centre and fades (0.34 s) with a synchronized
+                     ~7% scale pulse
+  LANE CASCADE     - (10) pressing a lane pulses it (~8%); the other lanes answer later the further away they are
+                     (50 ms per lane, max ~5%), with smooth scale + slight opacity dip. Visual only.
+  Styles 1-5 (OFF ... DIRECTIONAL POP) are unchanged from v0.1.3, same numbers, same saved ids 0-4.
+
+CHANGES IN 0.1.4
+  - 5 new styles (above), all four directions, built on the existing spring rig. Rotation, a per-lane "time since press"
+    clock and the extra sprites were added to the rig; styles 1-5 use none of it.
+  - Echo Trace ghosts and Shockwave rings are created ONCE when a song (or the preview) starts, inserted right behind
+    the strumline on the same camera, then only shown / hidden / moved. Ghosts reuse the receptor's own atlas frames
+    (so any NoteStyle's art, frame sizes and offsets); the ring is one 256x256 bitmap shared by 4 sprites.
+    They are removed with the screen; mods reloaded mid-song remove them explicitly.
+  - Optional press sound: the game's own chart-editor sound "ClickDown" (chartingSounds/ClickDown.ogg on 0.8.x,
+    ui/editors/chart-editor/charting-sounds/click-down.ogg on Preview 4 - byte-identical files). Loaded once through
+    FunkinSound and re-played, so it never loads per press and can never stack channels. One click per genuine key-down
+    (real input, not Botplay confirms, not while held), at most one per frame, never twice within 20 ms.
+    Independent of judgement. Fallback: ClickUp. OFF by default.
+  - Settings panel: 10 styles, scrolling list that keeps the selection in view, sound card, preview for all styles.
+  - Mod version 0.1.4. No change to input, hit windows, judgements or scoring.
+
+CHANGES IN 0.1.3
+  - New settings panel look: your background picture (shared/images/receptorfx/panelbg.png), soft dark cards,
+    an orange selection bar. If the picture can't be loaded the panel uses a plain colour and says so under "Last error".
+  - Smooth transitions: the background fades in with a slow zoom-out, cards and rows slide in one after the other,
+    closing plays the same animation backwards. The selection bar glides between rows, the description fades in,
+    and the Main Menu button fades in. All of it is time-based (same speed at any frame rate) and allocates nothing per frame.
+  - The hand-drawn / animated UI art is left for a later version; this one only uses plain shapes and text.
+
+CHANGES IN 0.1.2
+  - Fixes the Main Menu button missing after coming back from Story Mode / a song.
+  - Both modules now have two independent drivers (the FlxG post-update signal and the module's own
+    update event). If the signal ever stops calling the mod, the module event takes over, and the settings
+    panel notes it under "Last error". The panel itself is now a MusicBeatSubState so it keeps running either way.
+  - The button is built again right when the state changes, not only on the next frame.
+
+CHANGES IN 0.1.1
+  - The settings panel now has its own camera on top of every other camera, so the mobile Options/Back
+    buttons and other mods' buttons can no longer draw over it. The Main Menu button is hidden while it is open.
+  - The panel layout is computed from the safe area; the 4 preview arrows always fit inside the right column.
+  - The Main Menu button has one constant size (it used to change with the width of the selected menu item).
+  - The button is re-checked every frame and rebuilt if it, or its camera, is gone (e.g. after a song).
+    A failed layout now falls back to a safe spot and reports the error instead of silently killing the button.
+  - Receptor animation: the module re-registers its update hook on every state change, "held" also follows the
+    receptor's press/confirm animation, and a lingering substate no longer switches the effect off.
+
+FILES
+  scripts/modules/ReceptorFX.hxc      Core: animation engine, 10 styles, extra sprites, press sound, gameplay hook, settings
+  scripts/modules/ReceptorFXMenu.hxc  Main Menu button + settings panel + preview
+  shared/images/receptorfx/panelbg.png  Panel background picture (replace it to change the look)
+
+HOW IT WORKS (short)
+  - Runs after the game's own update each frame (FlxG.signals.postUpdate), so it never changes input timing,
+    hit windows, judgements or score. Notes are placed from the strumline, not from each receptor,
+    so moving a receptor doesn't move the notes.
+  - Each receptor has a small damped spring (offset + scale). Only the change it added last frame is removed
+    and re-applied, so the game's own position/scale changes are kept.
+  - Nothing is created per press or per frame. Receptors that finished animating are skipped entirely.
+  - "Held" comes from Strumline.isKeyHeld() (keyboard, controller, mobile hitbox) plus the receptor's own
+    press / confirm animation (which also covers Botplay).
+  - Choosing OFF, restarting a song, or disabling/reloading the mod puts every receptor back exactly.
+
+COMPATIBILITY
+  Checked line by line against the source code of V-Slice v0.8.7 and v0.9 Feature Preview #4
+  (FunkinCrew/Funkin preview/public-playtest, commit f0c1d9c). It has NOT been run in the real game yet
+  (no Haxe compiler / game build was available while writing it) - please test before calling it compatible.
+  v0.1.4 specifics worth watching:
+  - FunkinSound.load(Paths.sound("chartingSounds/ClickDown"), ...) is the call used on both versions; on Preview 4 the
+    legacy path goes through the compat map. If the sound can't be loaded, the panel shows "Press sound could not be loaded".
+  - Echo / Shockwave need FlxSprite.frames, .frame, loadGraphicFromSprite and FlxSpriteUtil.drawCircle; if any of them
+    fails the other 8 styles keep working and "Last error" says which part failed.
+  - Ghost / ring colours: ghosts use the receptor's own frames; the ring uses the default FNF lane colours
+    (purple, cyan, green, red) and does not read them from a custom NoteStyle.
+
+TEST CHECKLIST
+  v0.1.4 additions
+  [ ] Panel shows all 10 styles (scroll with UP/DOWN, wheel, tap rows, tap the scroll bar); selection stays in view
+  [ ] 6 IMPACT RECOIL: all 4 lanes pull back, snap forward, settle; no lingering offset after releasing
+  [ ] 7 ORBIT SNAP: arrows turn about their own centre, reverse, settle at exactly 0 degrees; mash 50+ presses, no drift
+  [ ] 8 ECHO TRACE: ghosts trail only while moving, original stays dominant, ghosts gone at rest, behind the receptors
+  [ ] 9 SHOCKWAVE: ring around the arrow centre, fades, no ring left behind; mashing doesn't strobe
+  [ ] 10 LANE CASCADE: neighbours pulse later and weaker than the pressed lane; no judgement/input change
+  [ ] Pixel / custom NoteStyle songs: ghosts use the right art; nothing placed with the wrong scale
+  [ ] Sound ON: one click per key press, none while held, none on Botplay; OFF: silent; volume - / + audible; PREVIEW SOUND works
+  [ ] Sound still works after playing a song and coming back (and in the next song)
+  [ ] Old save (v0.1.3) loads: style kept, sound OFF at 50%
+  [ ] Restart a song / pause / change song with each new style: receptors back at exactly their normal pose
+  [ ] Disable the mod mid-session: receptors, ghosts and rings are gone
+  [ ] Frame rate stays steady with Echo Trace and Shockwave while mashing all 4 lanes
+  earlier checks
+  [ ] Game starts, Main Menu shows the RECEPTOR FX button on the left, overlapping nothing
+  [ ] Button still lands in a free spot with other mods that add menu buttons
+  [ ] Panel opens/closes; menu behind doesn't react while it is open
+  [ ] All 5 styles switch live; preview arrows animate (auto demo after ~1 s idle)
+  [ ] In a song: all 4 directions, holds, mashing, chords (several arrows at once)
+  [ ] Score/accuracy unchanged compared to OFF
+  [ ] Pause / resume, retry, change song, back to menu
+  [ ] Play several different songs in a row (incl. Tricky songs): the chosen style keeps working in every one
+  [ ] Come back to the Main Menu after songs: button is there, always the same size, and opens the panel
+  [ ] With the panel open nothing (Options/Back/other mods' buttons) draws over it; arrows fit on screen
+  [ ] Disable the mod in the Mod Menu -> receptors behave normally
+  [ ] Repeat on v0.8.x and on v0.9 Preview #4
+  If something fails, the panel shows "Last error: ..." at the bottom right.

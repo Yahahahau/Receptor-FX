@@ -1,0 +1,1217 @@
+import flixel.FlxG;
+import flixel.FlxSprite;
+import flixel.util.FlxSpriteUtil;
+import funkin.audio.FunkinSound;
+import funkin.modding.module.Module;
+import funkin.play.PlayState;
+import funkin.save.Save;
+import funkin.util.ReflectUtil;
+import haxe.Timer;
+
+/**
+ * RECEPTOR FX — core (Prototype v0.1.4)
+ *
+ * Animates the player's receptor arrows when you press them.
+ * Purely visual: it only nudges the receptor sprites' x / y / scale after the game has finished its update,
+ * and always removes its own offset first, so hit windows, judgements and scoring never see it
+ * (notes are positioned from the strumline itself, not from each receptor).
+ *
+ * Other scripts talk to this module with:
+ *   ModuleHandler.getModule("receptorfx.core").scriptCall("getStyle")
+ *   ...scriptCall("setStyle", [style, save])
+ *   ...scriptCall("makeRig", [sprites])  /  ("stepRig", [rig, elapsed, style])  /  ("releaseRig", [rig])
+ *   ...scriptCall("attachEffects", [rig, host, beforeObject, cameras])  /  ("destroyRig", [rig])   (v0.1.4: echo + ring sprites)
+ *   ...scriptCall("getSoundEnabled") / ("getSoundVolume") / ("setSound", [enabled, volume, save]) / ("playPressSound", [force])
+ *
+ * Tested API: V-Slice v0.8.x (0.8.7 source) and v0.9 Feature Preview #4 (source commit f0c1d9c).
+ */
+class ReceptorFXCore extends Module
+{
+	// =========================
+	// STYLES
+	// =========================
+	// 0 = OFF, 1 = PRESS DOWN, 2 = DIRECTIONAL, 3 = BOUNCE, 4 = DIRECTIONAL POP
+	var STYLE_OFF:Int = 0;
+	var STYLE_PRESS_DOWN:Int = 1;
+	var STYLE_DIRECTIONAL:Int = 2;
+	var STYLE_BOUNCE:Int = 3;
+	var STYLE_DIRECTIONAL_POP:Int = 4;
+	var STYLE_IMPACT_RECOIL:Int = 5;
+	var STYLE_ORBIT_SNAP:Int = 6;
+	var STYLE_ECHO_TRACE:Int = 7;
+	var STYLE_SHOCKWAVE:Int = 8;
+	var STYLE_LANE_CASCADE:Int = 9;
+
+	public var styleNames:Array<String> = [
+		"OFF", "PRESS DOWN", "DIRECTIONAL", "BOUNCE", "DIRECTIONAL POP",
+		"IMPACT RECOIL", "ORBIT SNAP", "ECHO TRACE", "SHOCKWAVE", "LANE CASCADE"
+	];
+	public var styleDescriptions:Array<String> = [
+		"Vanilla behaviour. Receptors are not touched at all.",
+		"The arrow sinks a little and shrinks while held, then eases back.",
+		"The arrow slides toward the direction it points while held.",
+		"Squash & stretch on every press, then a springy settle.",
+		"Slides toward its direction with a small pop in size.",
+		"Pulls back against its direction, snaps forward past rest, then settles.",
+		"A quick mechanical flick: swings around its centre on a short arc and returns.",
+		"Faint ghost copies of the arrow trail behind it as it moves.",
+		"A thin ring bursts out of the arrow while it pulses.",
+		"Pressing one lane sends a soft ripple across the others."
+	];
+
+	var SAVE_ID:String = "receptor-fx";
+
+	// Direction vectors, index = NoteDirection (0 left, 1 down, 2 up, 3 right).
+	var DIR_X:Array<Float> = [-1, 0, 0, 1];
+	var DIR_Y:Array<Float> = [0, 1, -1, 0];
+
+	// Physics step limits.
+	var MAX_ELAPSED:Float = 0.1;
+	var SUB_STEP:Float = 1 / 120;
+
+	var style:Int = 1;
+	var settingsLoaded:Bool = false;
+
+	// Press sound (v0.1.4). Off by default so existing players hear nothing new until they ask for it.
+	var soundEnabled:Bool = false;
+	var soundVolume:Float = 0.5;
+	var pressSound:Dynamic = null;
+	var soundLoadFailures:Int = 0;
+	var lastSoundAt:Float = -10;
+	var MIN_SOUND_GAP:Float = 0.02;
+	var SOUND_KEYS:Array<String> = ["chartingSounds/ClickDown", "chartingSounds/ClickUp"];
+
+	// Style tuning (see the showcase harness: the same numbers are used there).
+	var RECOIL_BACK_TIME:Float = 0.05;
+	var RECOIL_FWD_TIME:Float = 0.17;
+	var RECOIL_BACK:Float = 7;
+	var RECOIL_FWD:Float = 6;
+	var ORBIT_SIGN:Array<Float> = [-1, 1, -1, 1];
+	var ORBIT_IMPULSE:Array<Float> = [960, 830, 830, 960]; // deg/s, gives roughly 22 / 19 / 19 / 22 degrees
+	var ORBIT_RADIUS:Array<Float> = [26, 30, 30, 26];     // lever length of the short arc, px
+	var ECHO_IMPULSE:Float = 300;
+	var ECHO_K:Array<Float> = [300, 170, 100];
+	var ECHO_ALPHA:Array<Float> = [0.5, 0.32, 0.18];
+	var SHOCK_IMPULSE:Float = 4.2;
+	var RING_DURATION:Float = 0.34;
+	var RING_BASE_RADIUS:Float = 122;
+	var RING_BITMAP:Int = 256;
+	var LANE_COLORS:Array<Int> = [0xFFC24B99, 0xFF00FFFF, 0xFF12FA05, 0xFFF9393F];
+	var CASCADE_DURATION:Float = 0.26;
+	var CASCADE_COOLDOWN:Float = 0.09;
+	var CASCADE_STRENGTH:Array<Float> = [1.0, 0.62, 0.38];
+
+	// Gameplay rig (player strumline of the current PlayState).
+	var gameRig:Dynamic = null;
+	var gameStrumline:Dynamic = null;
+
+	var updateHook:Dynamic = null;
+	var destroyed:Bool = false;
+
+	// Two independent drivers: the FlxG post-update signal (preferred: runs after the whole game update)
+	// and the module's own update event. If the signal ever stops calling us, the module event takes over.
+	var updateCalls:Int = 0;
+	var lastHookCall:Int = 0;
+	var usingFallback:Bool = false;
+
+	/** Last error, shown in the settings panel so problems are visible instead of hidden. */
+	public var lastError:String = "";
+
+	public function new()
+	{
+		super("receptorfx.core", 50);
+
+		loadSettings();
+
+		updateHook = function() { onPostUpdate(); };
+		FlxG.signals.postUpdate.add(updateHook);
+	}
+
+	// =========================
+	// COMPATIBILITY ADAPTER
+	// Everything that touches engine internals goes through here, so a future API change
+	// only needs fixing in one place, and an unsupported build fails safely instead of crashing.
+	// =========================
+
+	/** True on V-Slice v0.9 Feature Preview builds (new asset system), false on v0.8.x. */
+	public function isPreviewEngine():Bool
+	{
+		return ReflectUtil.getClassNameOf("funkin.assets.FunkinAssetCache") == "funkin.assets.FunkinAssetCache";
+	}
+
+	public function engineLabel():String
+	{
+		return isPreviewEngine() ? "V-Slice v0.9 Feature Preview" : "V-Slice v0.8.x";
+	}
+
+	/** The player strumline of the running song, or null when not in gameplay. */
+	function getPlayerStrumline():Dynamic
+	{
+		if (!Std.isOfType(FlxG.state, PlayState)) return null;
+		if (PlayState.instance == null) return null;
+		return PlayState.instance.playerStrumline;
+	}
+
+	/** Receptor sprite for a direction (0-3): the game's own lookup first, the member list as a fallback. */
+	function getReceptor(strumline:Dynamic, dir:Int):Dynamic
+	{
+		if (strumline == null) return null;
+
+		try
+		{
+			var found:Dynamic = strumline.getByDirection(dir);
+			if (found != null) return found;
+		}
+		catch (e:Dynamic) {}
+
+		if (strumline.strumlineNotes == null) return null;
+		var members = strumline.strumlineNotes.members;
+		if (members == null || dir >= members.length) return null;
+		return members[dir];
+	}
+
+	/**
+	 * Whether a receptor counts as "held" this frame.
+	 * - isKeyHeld(): real player input (keyboard, controller and the mobile hitbox), same API in v0.8.x and v0.9.
+	 * - the receptor's own animation: "press" / "confirm" is exactly what the game shows while a key is down
+	 *   (and covers Botplay, which plays confirms without holding keys). The game switches it back to
+	 *   "static" on release, so this can't get stuck.
+	 */
+	function isReceptorHeld(strumline:Dynamic, dir:Int, receptor:Dynamic):Bool
+	{
+		var keyDown:Bool = false;
+		try { keyDown = strumline.isKeyHeld(dir) == true; } catch (e:Dynamic) {}
+		if (keyDown) return true;
+		return isPressAnim(receptor);
+	}
+
+	/** Real player input only (no Botplay confirms). Used for the press sound. */
+	function isKeyDown(strumline:Dynamic, dir:Int):Bool
+	{
+		try { return strumline.isKeyHeld(dir) == true; } catch (e:Dynamic) {}
+		return false;
+	}
+
+	public function isPressAnim(receptor:Dynamic):Bool
+	{
+		if (receptor == null || receptor.animation == null || receptor.animation.curAnim == null) return false;
+		var name:String = receptor.animation.curAnim.name;
+		return name == "press" || name == "confirm" || name == "confirm-hold";
+	}
+
+	// =========================
+	// SETTINGS
+	// =========================
+
+	function loadSettings():Void
+	{
+		try
+		{
+			var data:Dynamic = Save.instance.getModOptions(SAVE_ID);
+			if (data != null)
+			{
+				// Old save data (v0.1.0 - v0.1.3) only has "style"; every other key is optional.
+				if (data.style != null)
+				{
+					var saved:Int = Std.int(data.style);
+					if (saved >= 0 && saved < styleNames.length) style = saved;
+				}
+				if (data.soundEnabled != null) soundEnabled = (data.soundEnabled == true);
+				if (data.soundVolume != null)
+				{
+					var vol:Float = data.soundVolume;
+					if (vol >= 0 && vol <= 1) soundVolume = vol;
+				}
+			}
+		}
+		catch (e:Dynamic)
+		{
+			reportError("Could not read settings: " + e);
+		}
+	}
+
+	public function getStyle():Int
+	{
+		return style;
+	}
+
+	public function getSoundEnabled():Bool
+	{
+		return soundEnabled;
+	}
+
+	public function getSoundVolume():Float
+	{
+		return soundVolume;
+	}
+
+	/** Changes the style immediately (works mid-song). Pass save = true to write it to the save file. */
+	public function setStyle(newStyle:Int, save:Bool):Void
+	{
+		if (newStyle < 0 || newStyle >= styleNames.length) return;
+		style = newStyle;
+		settingsLoaded = true; // the player's choice now wins over anything on disk
+
+		if (save) saveSettings();
+	}
+
+	/** Press sound settings. Volume is clamped to 0..1 and rounded to 5% steps. */
+	public function setSound(enabled:Bool, volume:Float, save:Bool):Void
+	{
+		soundEnabled = enabled;
+		if (volume < 0) volume = 0;
+		if (volume > 1) volume = 1;
+		soundVolume = Math.round(volume * 20) / 20;
+		settingsLoaded = true;
+
+		if (save) saveSettings();
+	}
+
+	function saveSettings():Void
+	{
+		try
+		{
+			Save.instance.setModOptions(SAVE_ID, {style: style, soundEnabled: soundEnabled, soundVolume: soundVolume});
+		}
+		catch (e:Dynamic)
+		{
+			reportError("Could not save settings: " + e);
+		}
+	}
+
+	// =========================
+	// PRESS SOUND
+	// The game's own FunkinSound / Paths, and an existing FNF sound file (chartingSounds/ClickDown).
+	// The sound object is created once and re-played (restarted) on every press, so rapid presses can never
+	// stack up more than one channel, and nothing is loaded from disk per press.
+	// =========================
+
+	function loadPressSound():Void
+	{
+		if (pressSound != null) return;
+		if (soundLoadFailures >= 3) return;
+
+		for (key in SOUND_KEYS)
+		{
+			var snd:Dynamic = null;
+			try { snd = FunkinSound.load(Paths.sound(key), 1.0, false, false, false, true); } catch (e:Dynamic) { snd = null; }
+			if (snd == null || !(snd.length > 0))
+			{
+				// Preview builds also accept the plain key.
+				try { snd = FunkinSound.load(key, 1.0, false, false, false, true); } catch (e2:Dynamic) { snd = null; }
+			}
+			if (snd != null && snd.length > 0)
+			{
+				pressSound = snd;
+				return;
+			}
+		}
+
+		soundLoadFailures++;
+		reportError("Press sound could not be loaded (tried " + SOUND_KEYS.join(", ") + ").");
+	}
+
+	/** Plays the press sound once. `force` ignores the on/off switch (used by the panel's PREVIEW SOUND button). */
+	public function playPressSound(force:Bool):Void
+	{
+		if (!force && !soundEnabled) return;
+		if (soundVolume <= 0) return;
+
+		// Never twice within a few milliseconds (two hooks, chords, key bounce).
+		var now:Float = Timer.stamp();
+		if (now - lastSoundAt < MIN_SOUND_GAP) return;
+
+		try
+		{
+			if (pressSound != null && pressSound.exists == false) pressSound = null; // destroyed by a state change
+			if (pressSound == null) loadPressSound();
+			if (pressSound == null) return;
+
+			lastSoundAt = now;
+			pressSound.volume = soundVolume;
+			pressSound.play(true);
+		}
+		catch (e:Dynamic)
+		{
+			pressSound = null;
+			soundLoadFailures++;
+			reportError("Press sound failed to play: " + e);
+		}
+	}
+
+	public function reportError(message:String):Void
+	{
+		if (lastError == message) return;
+		lastError = message;
+		trace("[ReceptorFX] ERROR: " + message);
+	}
+
+	// =========================
+	// ANIMATION ENGINE
+	// A small damped spring per receptor for offset (x, y), scale (x, y) and, since v0.1.4, rotation.
+	// All arrays are created once per rig; nothing is allocated per frame or per press.
+	// Everything is applied as a DELTA on top of whatever the game set, and removed exactly again next frame.
+	// =========================
+
+	/** Builds the animation state for up to 4 receptor sprites (index = direction). */
+	public function makeRig(sprites:Array<Dynamic>):Dynamic
+	{
+		return {
+			sprites: sprites,
+			held: [false, false, false, false],
+			prevHeld: [false, false, false, false],
+			px: [0.0, 0.0, 0.0, 0.0],
+			py: [0.0, 0.0, 0.0, 0.0],
+			vx: [0.0, 0.0, 0.0, 0.0],
+			vy: [0.0, 0.0, 0.0, 0.0],
+			sx: [1.0, 1.0, 1.0, 1.0],
+			sy: [1.0, 1.0, 1.0, 1.0],
+			vsx: [0.0, 0.0, 0.0, 0.0],
+			vsy: [0.0, 0.0, 0.0, 0.0],
+			// What is currently applied to each sprite, so it can be removed exactly.
+			ax: [0.0, 0.0, 0.0, 0.0],
+			ay: [0.0, 0.0, 0.0, 0.0],
+			asx: [1.0, 1.0, 1.0, 1.0],
+			asy: [1.0, 1.0, 1.0, 1.0],
+			resting: [true, true, true, true],
+
+			// --- v0.1.4 ---
+			ang: [0.0, 0.0, 0.0, 0.0],      // rotation spring (degrees)
+			vang: [0.0, 0.0, 0.0, 0.0],
+			aang: [0.0, 0.0, 0.0, 0.0],     // rotation currently applied
+			csc: [1.0, 1.0, 1.0, 1.0],      // Lane Cascade scale multiplier (time driven)
+			al: [1.0, 1.0, 1.0, 1.0],       // Lane Cascade opacity multiplier
+			aal: [1.0, 1.0, 1.0, 1.0],      // opacity multiplier currently applied
+			ct: [-999.0, -999.0, -999.0, -999.0], // cascade clock per lane (-999 = idle, negative = waiting for its delay)
+			cs: [0.0, 0.0, 0.0, 0.0],       // cascade strength per lane
+			cool: 0.0,                       // cascade cooldown
+			tp: [99.0, 99.0, 99.0, 99.0],   // seconds since this lane was pressed
+			rt: [-1.0, -1.0, -1.0, -1.0],   // Shockwave ring clock per lane (-1 = idle)
+			rstr: [1.0, 1.0, 1.0, 1.0],     // ring strength (lower when re-pressed while still visible)
+			// Echo Trace: 3 ghosts per lane, index = lane * 3 + ghost. They chase the receptor with softer springs.
+			ex: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+			ey: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+			evx: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+			evy: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+			esx: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+			evsx: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+			eact: [false, false, false, false, false, false, false, false, false, false, false, false],
+			eshown: [false, false, false, false, false, false, false, false, false, false, false, false],
+			rshown: [false, false, false, false],
+			// Sound: gameplay feeds real key state (keyMode = true), the preview just uses `held`.
+			kd: [false, false, false, false],
+			pkd: [false, false, false, false],
+			keyMode: false,
+			sound: false,
+			// Extra sprites (created by attachEffects).
+			fxHost: null,
+			echo: [null, null, null, null, null, null, null, null, null, null, null, null],
+			ring: [null, null, null, null],
+			fxFailed: false
+		};
+	}
+
+	/** Advances a rig by `elapsed` seconds using the given style. Call once per frame, after the game updated. */
+	public function stepRig(rig:Dynamic, elapsed:Float, currentStyle:Int):Void
+	{
+		if (rig == null || elapsed <= 0) return;
+		if (elapsed > MAX_ELAPSED) elapsed = MAX_ELAPSED;
+
+		var steps:Int = Math.ceil(elapsed / SUB_STEP);
+		if (steps < 1) steps = 1;
+		var h:Float = elapsed / steps;
+
+		// Spring stiffness (k) and damping ratio (zeta) per style. (Styles 1-4 are exactly as in v0.1.3.)
+		var baseK:Float = 700;
+		var baseZeta:Float = 1.0;
+		if (currentStyle == STYLE_PRESS_DOWN) { baseK = 900; baseZeta = 1.0; }
+		else if (currentStyle == STYLE_DIRECTIONAL) { baseK = 700; baseZeta = 0.9; }
+		else if (currentStyle == STYLE_BOUNCE) { baseK = 420; baseZeta = 0.28; }
+		else if (currentStyle == STYLE_DIRECTIONAL_POP) { baseK = 650; baseZeta = 0.55; }
+		else if (currentStyle == STYLE_IMPACT_RECOIL) { baseK = 900; baseZeta = 0.40; }
+		else if (currentStyle == STYLE_ORBIT_SNAP) { baseK = 620; baseZeta = 0.34; }
+		else if (currentStyle == STYLE_ECHO_TRACE) { baseK = 900; baseZeta = 0.60; }
+		else if (currentStyle == STYLE_SHOCKWAVE) { baseK = 620; baseZeta = 0.50; }
+		else if (currentStyle == STYLE_LANE_CASCADE) { baseK = 700; baseZeta = 0.50; }
+
+		if (rig.cool > 0) rig.cool = rig.cool - elapsed;
+		var soundPlayed:Bool = false;
+
+		for (i in 0...4)
+		{
+			var spr = rig.sprites[i];
+			if (spr == null) continue;
+
+			var held:Bool = rig.held[i];
+			var justPressed:Bool = held && !rig.prevHeld[i];
+			rig.prevHeld[i] = held;
+
+			// Press sound: one per genuine key-down edge (real input in gameplay), at most one per frame.
+			var keyDown:Bool = rig.keyMode ? rig.kd[i] : held;
+			var soundEdge:Bool = keyDown && !rig.pkd[i];
+			rig.pkd[i] = keyDown;
+			if (soundEdge && rig.sound && !soundPlayed)
+			{
+				soundPlayed = true;
+				playPressSound(false);
+			}
+
+			if (justPressed) rig.tp[i] = 0.0;
+			else if (rig.tp[i] < 50) rig.tp[i] = rig.tp[i] + elapsed;
+			var sincePress:Float = rig.tp[i];
+
+			var k:Float = baseK;
+			var zeta:Float = baseZeta;
+
+			// Targets for this frame.
+			var tx:Float = 0;
+			var ty:Float = 0;
+			var tsx:Float = 1;
+			var tsy:Float = 1;
+
+			if (held)
+			{
+				if (currentStyle == STYLE_PRESS_DOWN)
+				{
+					ty = 7;
+					tsx = 0.9;
+					tsy = 0.9;
+				}
+				else if (currentStyle == STYLE_DIRECTIONAL)
+				{
+					tx = DIR_X[i] * 14;
+					ty = DIR_Y[i] * 14;
+				}
+				else if (currentStyle == STYLE_BOUNCE)
+				{
+					tsx = 0.94;
+					tsy = 0.94;
+				}
+				else if (currentStyle == STYLE_DIRECTIONAL_POP)
+				{
+					tx = DIR_X[i] * 9;
+					ty = DIR_Y[i] * 9;
+					tsx = 1.07;
+					tsy = 1.07;
+				}
+				else if (currentStyle == STYLE_IMPACT_RECOIL)
+				{
+					// Three phases: pull back against the arrow's direction, snap forward past rest, settle slightly in.
+					if (sincePress < RECOIL_BACK_TIME)
+					{
+						tx = -DIR_X[i] * RECOIL_BACK;
+						ty = -DIR_Y[i] * RECOIL_BACK;
+						tsx = 0.95;
+						tsy = 0.95;
+						k = 1500;
+						zeta = 0.9;
+					}
+					else if (sincePress < RECOIL_FWD_TIME)
+					{
+						tx = DIR_X[i] * RECOIL_FWD;
+						ty = DIR_Y[i] * RECOIL_FWD;
+						tsx = 1.05;
+						tsy = 1.05;
+					}
+					else
+					{
+						tx = DIR_X[i] * 3;
+						ty = DIR_Y[i] * 3;
+						tsx = 0.97;
+						tsy = 0.97;
+					}
+				}
+				else if (currentStyle == STYLE_ECHO_TRACE)
+				{
+					tx = DIR_X[i] * 10;
+					ty = DIR_Y[i] * 10;
+					tsx = 1.03;
+					tsy = 1.03;
+				}
+				else if (currentStyle == STYLE_LANE_CASCADE)
+				{
+					tsx = 1.04;
+					tsy = 1.04;
+				}
+			}
+
+			// One-shot impulses on a fresh press (re-presses and mashing restart them naturally).
+			if (justPressed)
+			{
+				if (currentStyle == STYLE_BOUNCE)
+				{
+					rig.vsx[i] = rig.vsx[i] + 5.5;
+					rig.vsy[i] = rig.vsy[i] - 5.5;
+				}
+				else if (currentStyle == STYLE_DIRECTIONAL_POP)
+				{
+					rig.vx[i] = rig.vx[i] + DIR_X[i] * 260;
+					rig.vy[i] = rig.vy[i] + DIR_Y[i] * 260;
+					rig.vsx[i] = rig.vsx[i] + 2.2;
+					rig.vsy[i] = rig.vsy[i] + 2.2;
+				}
+				else if (currentStyle == STYLE_ORBIT_SNAP)
+				{
+					rig.vang[i] = rig.vang[i] + ORBIT_SIGN[i] * ORBIT_IMPULSE[i];
+				}
+				else if (currentStyle == STYLE_ECHO_TRACE)
+				{
+					rig.vx[i] = rig.vx[i] + DIR_X[i] * ECHO_IMPULSE;
+					rig.vy[i] = rig.vy[i] + DIR_Y[i] * ECHO_IMPULSE;
+					rig.vsx[i] = rig.vsx[i] + 1.6;
+					rig.vsy[i] = rig.vsy[i] + 1.6;
+				}
+				else if (currentStyle == STYLE_SHOCKWAVE)
+				{
+					rig.vsx[i] = rig.vsx[i] + SHOCK_IMPULSE;
+					rig.vsy[i] = rig.vsy[i] + SHOCK_IMPULSE;
+					// A re-press while the last ring is still fresh gets a fainter ring (no strobing when mashing).
+					rig.rstr[i] = (rig.rt[i] >= 0 && rig.rt[i] < 0.12) ? 0.6 : 1.0;
+					rig.rt[i] = 0.0;
+				}
+				else if (currentStyle == STYLE_LANE_CASCADE)
+				{
+					rig.vsx[i] = rig.vsx[i] + 3.4;
+					rig.vsy[i] = rig.vsy[i] + 3.4;
+					startCascade(rig, i);
+				}
+				rig.resting[i] = false;
+			}
+
+			if (held) rig.resting[i] = false;
+
+			// Lane Cascade is time driven (a smooth bell curve), and only for the neighbours' visual pulse.
+			var cascadeAlive:Bool = false;
+			var cascadeScale:Float = 1;
+			var cascadeAlpha:Float = 1;
+			if (currentStyle == STYLE_LANE_CASCADE && rig.ct[i] > -900)
+			{
+				cascadeAlive = true;
+				rig.ct[i] = rig.ct[i] + elapsed;
+				var u:Float = rig.ct[i] / CASCADE_DURATION;
+				if (u >= 1)
+				{
+					rig.ct[i] = -999.0;
+					cascadeAlive = false;
+				}
+				else if (u > 0)
+				{
+					var bell:Float = 0.5 * (1 - Math.cos(2 * Math.PI * u));
+					cascadeScale = 1 + 0.05 * rig.cs[i] * bell;
+					cascadeAlpha = 1 - 0.16 * rig.cs[i] * bell;
+				}
+			}
+			rig.csc[i] = cascadeScale;
+			rig.al[i] = cascadeAlpha;
+
+			// Shockwave ring clock.
+			if (rig.rt[i] >= 0)
+			{
+				rig.rt[i] = rig.rt[i] + elapsed;
+				if (rig.rt[i] >= RING_DURATION) rig.rt[i] = -1.0;
+			}
+
+			var echoAlive:Bool = rig.eact[i * 3] || rig.eact[i * 3 + 1] || rig.eact[i * 3 + 2];
+
+			// Idle and already back at rest: don't touch the sprite at all.
+			if (rig.resting[i] && !cascadeAlive && !echoAlive && rig.rt[i] < 0 && Math.abs(rig.ang[i]) < 0.05)
+			{
+				// Make sure the very last applied values are gone (e.g. right after a style switch).
+				if (rig.asx[i] != 1 || rig.asy[i] != 1 || rig.aal[i] != 1 || rig.aang[i] != 0) applyToSprite(rig, i, spr);
+				continue;
+			}
+
+			var c:Float = 2 * zeta * Math.sqrt(k);
+
+			var px:Float = rig.px[i];
+			var py:Float = rig.py[i];
+			var vx:Float = rig.vx[i];
+			var vy:Float = rig.vy[i];
+			var sx:Float = rig.sx[i];
+			var sy:Float = rig.sy[i];
+			var vsx:Float = rig.vsx[i];
+			var vsy:Float = rig.vsy[i];
+			var ang:Float = rig.ang[i];
+			var vang:Float = rig.vang[i];
+
+			for (s in 0...steps)
+			{
+				vx += (-k * (px - tx) - c * vx) * h;
+				vy += (-k * (py - ty) - c * vy) * h;
+				vsx += (-k * (sx - tsx) - c * vsx) * h;
+				vsy += (-k * (sy - tsy) - c * vsy) * h;
+				vang += (-k * ang - c * vang) * h;
+				px += vx * h;
+				py += vy * h;
+				sx += vsx * h;
+				sy += vsy * h;
+				ang += vang * h;
+			}
+
+			// Keep the scale sane no matter what.
+			if (sx < 0.5) sx = 0.5;
+			if (sy < 0.5) sy = 0.5;
+			if (sx > 1.6) sx = 1.6;
+			if (sy > 1.6) sy = 1.6;
+
+			// Orbit Snap: the position is not its own spring; it is the arc a lever of length R traces while the
+			// arrow turns by `ang`. So when the angle is back to 0 the position is back to 0 too: no drift, ever.
+			if (currentStyle == STYLE_ORBIT_SNAP)
+			{
+				var rad:Float = ang * Math.PI / 180;
+				var cosA:Float = Math.cos(rad);
+				var sinA:Float = Math.sin(rad);
+				var lever:Float = ORBIT_RADIUS[i];
+				px = lever * (DIR_X[i] * (cosA - 1) - DIR_Y[i] * sinA);
+				py = lever * (DIR_X[i] * sinA + DIR_Y[i] * (cosA - 1));
+				vx = 0;
+				vy = 0;
+			}
+
+			// Settled back to neutral? Snap exactly and go idle.
+			if (!held
+				&& Math.abs(px) < 0.05 && Math.abs(py) < 0.05
+				&& Math.abs(sx - 1) < 0.001 && Math.abs(sy - 1) < 0.001
+				&& Math.abs(vx) < 0.5 && Math.abs(vy) < 0.5
+				&& Math.abs(vsx) < 0.01 && Math.abs(vsy) < 0.01
+				&& Math.abs(ang) < 0.05 && Math.abs(vang) < 0.5
+				&& !cascadeAlive)
+			{
+				px = 0; py = 0; vx = 0; vy = 0;
+				sx = 1; sy = 1; vsx = 0; vsy = 0;
+				ang = 0; vang = 0;
+				rig.resting[i] = true;
+			}
+
+			rig.px[i] = px;
+			rig.py[i] = py;
+			rig.vx[i] = vx;
+			rig.vy[i] = vy;
+			rig.sx[i] = sx;
+			rig.sy[i] = sy;
+			rig.vsx[i] = vsx;
+			rig.vsy[i] = vsy;
+			rig.ang[i] = ang;
+			rig.vang[i] = vang;
+
+			// Echo Trace ghosts: softer springs chasing the receptor's own offset and scale.
+			if (currentStyle == STYLE_ECHO_TRACE)
+			{
+				for (g in 0...3)
+				{
+					var n:Int = i * 3 + g;
+					var ke:Float = ECHO_K[g];
+					var ce:Float = 2 * 0.85 * Math.sqrt(ke);
+					var ex:Float = rig.ex[n];
+					var ey:Float = rig.ey[n];
+					var evx:Float = rig.evx[n];
+					var evy:Float = rig.evy[n];
+					var esx:Float = rig.esx[n];
+					var evsx:Float = rig.evsx[n];
+					for (s2 in 0...steps)
+					{
+						evx += (-ke * (ex - px) - ce * evx) * h;
+						evy += (-ke * (ey - py) - ce * evy) * h;
+						evsx += (-ke * (esx - sx) - ce * evsx) * h;
+						ex += evx * h;
+						ey += evy * h;
+						esx += evsx * h;
+					}
+					var sep:Float = Math.abs(ex - px) + Math.abs(ey - py) + 60 * Math.abs(esx - sx);
+					rig.ex[n] = ex;
+					rig.ey[n] = ey;
+					rig.evx[n] = evx;
+					rig.evy[n] = evy;
+					rig.esx[n] = esx;
+					rig.evsx[n] = evsx;
+					rig.eact[n] = (sep > 0.3 || Math.abs(evx) > 1 || Math.abs(evy) > 1);
+				}
+			}
+
+			applyToSprite(rig, i, spr);
+		}
+
+		updateFx(rig, currentStyle);
+	}
+
+	/**
+	 * Lane Cascade: schedules a soft pulse on the other lanes, a little later the further away they are.
+	 * Purely visual: it only sets timers on the rig. It never touches input, notes or judgement.
+	 * Guards against overlap: one cascade per cooldown, and a lane that is still pulsing (or is itself held) is skipped.
+	 */
+	function startCascade(rig:Dynamic, from:Int):Void
+	{
+		if (rig.cool > 0) return;
+		rig.cool = CASCADE_COOLDOWN;
+
+		for (j in 0...4)
+		{
+			var dist:Int = (j > from) ? (j - from) : (from - j);
+			if (dist == 0 || dist > 3) continue;
+			if (rig.held[j]) continue;
+			if (rig.ct[j] > -900) continue;
+			rig.ct[j] = -dist * 0.05;
+			rig.cs[j] = CASCADE_STRENGTH[dist - 1];
+		}
+	}
+
+	/**
+	 * Applies the rig values to the sprite as a delta on top of whatever the game set,
+	 * removing last frame's delta first. The game's own position/scale/angle/opacity changes are kept.
+	 */
+	function applyToSprite(rig:Dynamic, i:Int, spr:Dynamic):Void
+	{
+		var baseX:Float = spr.x - rig.ax[i];
+		var baseY:Float = spr.y - rig.ay[i];
+		spr.x = baseX + rig.px[i];
+		spr.y = baseY + rig.py[i];
+		rig.ax[i] = rig.px[i];
+		rig.ay[i] = rig.py[i];
+
+		var wantSX:Float = rig.sx[i] * rig.csc[i];
+		var wantSY:Float = rig.sy[i] * rig.csc[i];
+		var baseSX:Float = (rig.asx[i] != 0) ? spr.scale.x / rig.asx[i] : spr.scale.x;
+		var baseSY:Float = (rig.asy[i] != 0) ? spr.scale.y / rig.asy[i] : spr.scale.y;
+		spr.scale.x = baseSX * wantSX;
+		spr.scale.y = baseSY * wantSY;
+		rig.asx[i] = wantSX;
+		rig.asy[i] = wantSY;
+
+		// Rotation. The game re-centres the sprite's origin on every animation change, so turning about the
+		// origin IS turning about the receptor centre: the pivot cannot wander.
+		if (rig.ang[i] != 0 || rig.aang[i] != 0)
+		{
+			var newAngle:Float = (spr.angle - rig.aang[i]) + rig.ang[i];
+			if (Math.abs(newAngle) < 0.000001) newAngle = 0; // never leave the sprite on the slow rotated draw path
+			spr.angle = newAngle;
+			rig.aang[i] = rig.ang[i];
+		}
+
+		// Opacity (Lane Cascade only).
+		if (rig.al[i] != 1 || rig.aal[i] != 1)
+		{
+			var baseA:Float = (rig.aal[i] > 0.01) ? spr.alpha / rig.aal[i] : spr.alpha;
+			spr.alpha = baseA * rig.al[i];
+			rig.aal[i] = rig.al[i];
+		}
+	}
+
+	/** Removes everything the rig applied and resets it. Safe to call any time. */
+	public function releaseRig(rig:Dynamic):Void
+	{
+		if (rig == null) return;
+		for (i in 0...4)
+		{
+			var spr = rig.sprites[i];
+			if (spr != null && spr.scale != null)
+			{
+				spr.x = spr.x - rig.ax[i];
+				spr.y = spr.y - rig.ay[i];
+				if (rig.asx[i] != 0) spr.scale.x = spr.scale.x / rig.asx[i];
+				if (rig.asy[i] != 0) spr.scale.y = spr.scale.y / rig.asy[i];
+				if (rig.aang[i] != 0)
+				{
+					var restored:Float = spr.angle - rig.aang[i];
+					if (Math.abs(restored) < 0.000001) restored = 0;
+					spr.angle = restored;
+				}
+				if (rig.aal[i] != 1 && rig.aal[i] > 0.01) spr.alpha = spr.alpha / rig.aal[i];
+			}
+			rig.ax[i] = 0; rig.ay[i] = 0; rig.asx[i] = 1; rig.asy[i] = 1; rig.aang[i] = 0; rig.aal[i] = 1;
+			rig.px[i] = 0; rig.py[i] = 0; rig.vx[i] = 0; rig.vy[i] = 0;
+			rig.sx[i] = 1; rig.sy[i] = 1; rig.vsx[i] = 0; rig.vsy[i] = 0;
+			rig.ang[i] = 0; rig.vang[i] = 0; rig.csc[i] = 1; rig.al[i] = 1;
+			rig.ct[i] = -999.0; rig.cs[i] = 0; rig.rt[i] = -1.0; rig.tp[i] = 99.0;
+			rig.held[i] = false; rig.prevHeld[i] = false; rig.resting[i] = true;
+			rig.kd[i] = false; rig.pkd[i] = false;
+			for (g in 0...3)
+			{
+				var n:Int = i * 3 + g;
+				rig.ex[n] = 0; rig.ey[n] = 0; rig.evx[n] = 0; rig.evy[n] = 0;
+				rig.esx[n] = 1; rig.evsx[n] = 0; rig.eact[n] = false;
+			}
+		}
+		rig.cool = 0;
+		hideFx(rig);
+	}
+
+	// =========================
+	// EXTRA SPRITES (Echo Trace ghosts, Shockwave rings)
+	// Created once, when a rig is attached to a screen, then only shown / hidden / moved.
+	// The ghosts reuse the receptor's own atlas frames (so they are always the active NoteStyle's real arrow art,
+	// with its real frame sizes and offsets); the ring is one small bitmap shared by four sprites.
+	// =========================
+
+	/**
+	 * `host`: the group the extra sprites are inserted into (PlayState, or the settings panel).
+	 * `before`: the object they are inserted directly in front of, so they draw BEHIND the receptors.
+	 * `cams`: cameras to draw on (copied from the receptors' strumline / the panel camera).
+	 * Returns false if something was unavailable; the plain motion styles keep working either way.
+	 */
+	public function attachEffects(rig:Dynamic, host:Dynamic, before:Dynamic, cams:Dynamic):Bool
+	{
+		if (rig == null || host == null) return false;
+
+		detachEffects(rig);
+		rig.fxFailed = false;
+
+		try
+		{
+			// One ring bitmap, drawn once.
+			var master:Dynamic = null;
+			for (lane in 0...4)
+			{
+				var spr = rig.sprites[lane];
+				if (spr == null || spr.frames == null) continue;
+
+				// Ring (white, tinted per lane; scaled per frame, so its thickness grows as it expands).
+				var ring:Dynamic = new FlxSprite(0, 0);
+				if (master == null)
+				{
+					ring.makeGraphic(RING_BITMAP, RING_BITMAP, 0x00000000, true);
+					FlxSpriteUtil.drawCircle(ring, RING_BITMAP / 2, RING_BITMAP / 2, RING_BASE_RADIUS, 0x00000000, {thickness: 5.0, color: 0xFFFFFFFF});
+					master = ring;
+				}
+				else
+				{
+					ring.loadGraphicFromSprite(master);
+				}
+				ring.color = LANE_COLORS[lane];
+				prepareFxSprite(ring, spr, before, cams);
+				insertBefore(host, before, ring);
+				rig.ring[lane] = ring;
+
+				// Ghosts: the receptor's own frames.
+				for (g in 0...3)
+				{
+					var ghost:Dynamic = new FlxSprite(0, 0);
+					ghost.frames = spr.frames;
+					ghost.antialiasing = spr.antialiasing;
+					prepareFxSprite(ghost, spr, before, cams);
+					insertBefore(host, before, ghost);
+					rig.echo[lane * 3 + g] = ghost;
+				}
+			}
+			rig.fxHost = host;
+			return true;
+		}
+		catch (e:Dynamic)
+		{
+			rig.fxFailed = true;
+			reportError("Extra effect sprites unavailable (Echo Trace / Shockwave will not show): " + e);
+			try { detachEffects(rig); } catch (e2:Dynamic) {}
+			return false;
+		}
+	}
+
+	function prepareFxSprite(fx:Dynamic, like:Dynamic, before:Dynamic, cams:Dynamic):Void
+	{
+		fx.moves = false;
+		fx.active = false;
+		fx.visible = false;
+		fx.alpha = 0;
+		if (like.scrollFactor != null) fx.scrollFactor.set(like.scrollFactor.x, like.scrollFactor.y);
+		if (cams != null)
+		{
+			var list:Array<Dynamic> = [];
+			for (cam in cams) list.push(cam);
+			fx.cameras = list;
+		}
+		// Sorted hosts (PlayState.refresh) keep the extras right behind the strumline.
+		try { if (before != null && before.zIndex != null) fx.zIndex = before.zIndex - 1; } catch (e:Dynamic) {}
+	}
+
+	function insertBefore(host:Dynamic, before:Dynamic, obj:Dynamic):Void
+	{
+		var at:Int = -1;
+		if (before != null && host.members != null) at = host.members.indexOf(before);
+		if (at >= 0) host.insert(at, obj);
+		else host.add(obj);
+	}
+
+	/** Removes and destroys the extra sprites. Safe if the host is already gone. */
+	function detachEffects(rig:Dynamic):Void
+	{
+		if (rig == null) return;
+		for (n in 0...12) removeFx(rig.fxHost, rig.echo, n);
+		for (n in 0...4) removeFx(rig.fxHost, rig.ring, n);
+		rig.fxHost = null;
+	}
+
+	function removeFx(host:Dynamic, list:Dynamic, n:Int):Void
+	{
+		var obj:Dynamic = list[n];
+		if (obj == null) return;
+		list[n] = null;
+		try { if (host != null) host.remove(obj, true); } catch (e:Dynamic) {}
+		try { obj.destroy(); } catch (e2:Dynamic) {}
+	}
+
+	function hideFx(rig:Dynamic):Void
+	{
+		for (n in 0...12)
+		{
+			var ghost:Dynamic = rig.echo[n];
+			if (ghost != null && rig.eshown[n]) { ghost.visible = false; }
+			rig.eshown[n] = false;
+		}
+		for (n in 0...4)
+		{
+			var ring:Dynamic = rig.ring[n];
+			if (ring != null && rig.rshown[n]) { ring.visible = false; }
+			rig.rshown[n] = false;
+		}
+	}
+
+	/** Moves / shows / hides the ghosts and rings. Runs after the receptors were updated this frame. */
+	function updateFx(rig:Dynamic, currentStyle:Int):Void
+	{
+		if (rig.fxHost == null || rig.fxFailed) return;
+
+		try
+		{
+			var wantEcho:Bool = (currentStyle == STYLE_ECHO_TRACE);
+			var wantRing:Bool = (currentStyle == STYLE_SHOCKWAVE);
+
+			for (lane in 0...4)
+			{
+				var spr = rig.sprites[lane];
+				if (spr == null || spr.scale == null) continue;
+
+				var baseX:Float = spr.x - rig.ax[lane];
+				var baseY:Float = spr.y - rig.ay[lane];
+
+				// ---- ghosts ----
+				for (g in 0...3)
+				{
+					var n:Int = lane * 3 + g;
+					var ghost:Dynamic = rig.echo[n];
+					if (ghost == null) continue;
+
+					if (!wantEcho || !rig.eact[n])
+					{
+						if (rig.eshown[n]) { ghost.visible = false; rig.eshown[n] = false; }
+						continue;
+					}
+
+					var sep:Float = Math.abs(rig.ex[n] - rig.px[lane]) + Math.abs(rig.ey[n] - rig.py[lane]) + 60 * Math.abs(rig.esx[n] - rig.sx[lane]);
+					var strength:Float = sep / 3;
+					if (strength > 1) strength = 1;
+
+					var baseSX:Float = (rig.asx[lane] != 0) ? spr.scale.x / rig.asx[lane] : spr.scale.x;
+					var baseSY:Float = (rig.asy[lane] != 0) ? spr.scale.y / rig.asy[lane] : spr.scale.y;
+
+					ghost.frame = spr.frame;
+					ghost.offset.set(spr.offset.x, spr.offset.y);
+					ghost.origin.set(spr.origin.x, spr.origin.y);
+					ghost.scale.set(baseSX * rig.esx[n], baseSY * rig.esx[n]);
+					ghost.angle = spr.angle;
+					ghost.x = baseX + rig.ex[n];
+					ghost.y = baseY + rig.ey[n];
+					ghost.alpha = ECHO_ALPHA[g] * strength * spr.alpha;
+					ghost.visible = true;
+					rig.eshown[n] = true;
+				}
+
+				// ---- ring ----
+				var ring:Dynamic = rig.ring[lane];
+				if (ring != null)
+				{
+					if (!wantRing || rig.rt[lane] < 0)
+					{
+						if (rig.rshown[lane]) { ring.visible = false; rig.rshown[lane] = false; }
+					}
+					else
+					{
+						var u:Float = rig.rt[lane] / RING_DURATION;
+						if (u > 1) u = 1;
+						var ease:Float = 1 - (1 - u) * (1 - u) * (1 - u);
+						var span:Float = spr.width;
+						var radius:Float = span * 0.38 + (span * 0.24) * ease;
+						var ringScale:Float = radius / RING_BASE_RADIUS;
+						var fade:Float = 1 - u;
+
+						ring.scale.set(ringScale, ringScale);
+						ring.x = baseX + spr.width * 0.5 - ring.frameWidth * 0.5;
+						ring.y = baseY + spr.height * 0.5 - ring.frameHeight * 0.5;
+						ring.alpha = 0.95 * rig.rstr[lane] * fade * Math.sqrt(fade) * spr.alpha;
+						ring.visible = true;
+						rig.rshown[lane] = true;
+					}
+				}
+			}
+		}
+		catch (e:Dynamic)
+		{
+			// Extra sprites broke (for example the host was destroyed): the receptor motion keeps working.
+			rig.fxFailed = true;
+			reportError("Extra effect sprites stopped: " + e);
+			try { hideFx(rig); } catch (e2:Dynamic) {}
+		}
+	}
+
+	/** releaseRig + remove the extra sprites. Use when the rig is thrown away. */
+	public function destroyRig(rig:Dynamic):Void
+	{
+		if (rig == null) return;
+		try { releaseRig(rig); } catch (e:Dynamic) {}
+		try { detachEffects(rig); } catch (e2:Dynamic) {}
+	}
+
+	// =========================
+	// GAMEPLAY
+	// =========================
+
+	/** A strumline we gave up on after an error, so we don't retry (and spam) every frame. */
+	var blockedStrumline:Dynamic = null;
+
+	function onPostUpdate():Void
+	{
+		lastHookCall = updateCalls;
+		tick();
+	}
+
+	/** Module update event: only does the work when the post-update signal has gone quiet. */
+	override function onUpdate(event:UpdateScriptEvent):Void
+	{
+		super.onUpdate(event);
+
+		updateCalls++;
+		if (updateCalls - lastHookCall <= 6) return;
+
+		if (!usingFallback)
+		{
+			usingFallback = true;
+			reportError("Post-update hook was silent; running from module update events instead.");
+		}
+		// Try to bring the signal back (we are on the main thread here).
+		if (updateCalls % 120 == 0 && updateHook != null && !destroyed)
+		{
+			FlxG.signals.postUpdate.remove(updateHook);
+			FlxG.signals.postUpdate.add(updateHook);
+		}
+		tick();
+	}
+
+	function tick():Void
+	{
+		if (destroyed) return;
+
+		var strumline:Dynamic = null;
+		try
+		{
+			strumline = getPlayerStrumline();
+		}
+		catch (e:Dynamic)
+		{
+			reportError("Could not find the player strumline: " + e);
+			strumline = null;
+		}
+
+		if (strumline == null)
+		{
+			gameRig = null;
+			gameStrumline = null;
+			return;
+		}
+
+		if (strumline == blockedStrumline) return;
+
+		// Note: no "freeze while a substate is open" rule. The game's own strumline already stops
+		// updating while paused, and a substate that lingers must never switch the effect off.
+		try
+		{
+			if (gameRig == null || gameStrumline != strumline)
+			{
+				// A new strumline (next song): drop the old rig's extra sprites first (harmless if their screen is gone).
+				if (gameRig != null) { try { destroyRig(gameRig); } catch (e0:Dynamic) {} }
+
+				gameStrumline = strumline;
+				gameRig = makeRig([
+					getReceptor(strumline, 0),
+					getReceptor(strumline, 1),
+					getReceptor(strumline, 2),
+					getReceptor(strumline, 3)
+				]);
+				gameRig.keyMode = true; // sound follows real key presses, not Botplay confirms
+				gameRig.sound = true;
+
+				// Ghosts / rings sit right behind the strumline on the same camera(s). Failure here only disables those two styles.
+				attachEffects(gameRig, PlayState.instance, strumline, strumline.cameras);
+			}
+
+			for (i in 0...4)
+			{
+				gameRig.held[i] = isReceptorHeld(strumline, i, gameRig.sprites[i]);
+				gameRig.kd[i] = isKeyDown(strumline, i);
+			}
+
+			stepRig(gameRig, FlxG.elapsed, style);
+		}
+		catch (e:Dynamic)
+		{
+			// Something in this strumline isn't what we expected: put its receptors back and leave it alone.
+			// The next song (a new strumline) starts fresh.
+			reportError("Gameplay animation stopped for this song: " + e);
+			try { releaseRig(gameRig); } catch (e2:Dynamic) {}
+			gameRig = null;
+			gameStrumline = null;
+			blockedStrumline = strumline;
+		}
+	}
+
+	override function onStateChangeEnd(event:StateChangeScriptEvent):Void
+	{
+		super.onStateChangeEnd(event);
+
+		gameRig = null;
+		gameStrumline = null;
+		blockedStrumline = null;
+
+		// Modules can be created on a loading thread, where registering a listener may get lost.
+		// Registering again here, on the main thread, is harmless (FlxSignal ignores duplicates)
+		// and makes sure the effect is always running in the song that is about to start.
+		if (!destroyed && updateHook != null)
+		{
+			FlxG.signals.postUpdate.remove(updateHook);
+			FlxG.signals.postUpdate.add(updateHook);
+		}
+
+		// If the saved style couldn't be read earlier (save not ready yet), read it now.
+		if (!settingsLoaded) loadSettings();
+
+		// Sound objects that did not survive the state change are re-created lazily; warm it up now (main thread).
+		try
+		{
+			if (pressSound != null && pressSound.exists == false) pressSound = null;
+			if (soundEnabled && pressSound == null) loadPressSound();
+		}
+		catch (e:Dynamic) { reportError("Press sound warm-up failed: " + e); }
+	}
+
+	override function onSongRetry(event:SongRetryEvent):Void
+	{
+		super.onSongRetry(event);
+
+		// Restarting the song plays static on every receptor; drop our offsets cleanly.
+		if (gameRig != null) releaseRig(gameRig);
+		blockedStrumline = null;
+	}
+
+	override function onDestroy(event:ScriptEvent):Void
+	{
+		super.onDestroy(event);
+
+		// Mods reloaded or disabled: give the receptors back exactly as they were and unhook.
+		destroyed = true;
+		try { destroyRig(gameRig); } catch (e:Dynamic) {}
+		gameRig = null;
+		gameStrumline = null;
+		if (pressSound != null)
+		{
+			try { pressSound.stop(); pressSound.destroy(); } catch (e2:Dynamic) {}
+			pressSound = null;
+		}
+		if (updateHook != null) FlxG.signals.postUpdate.remove(updateHook);
+	}
+}

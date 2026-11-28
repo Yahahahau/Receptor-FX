@@ -1,0 +1,123 @@
+RECEPTOR FX v0.1.4 - DEVELOPMENT & COMPATIBILITY REPORT
+========================================================
+Status: EXPERIMENTAL. Nothing here has been compiled or run inside the real game (see "What was NOT done").
+
+1. WHAT CHANGED (incremental on v0.1.3, nothing removed)
+--------------------------------------------------------
+- ReceptorFX.hxc: 5 new styles (ids 5-9), rotation + "time since press" added to the spring rig, extra sprites
+  (3 ghosts + 1 ring per lane) with attach/detach, press sound, settings load/save with safe defaults.
+  Styles 0-4 use exactly the v0.1.3 numbers and code paths; ids 0-4 are unchanged in the save file.
+- ReceptorFXMenu.hxc: 10-row list with smooth scrolling + scroll bar, sound card (toggle, volume -/+, preview),
+  preview rig gets the extra sprites. v0.1.3 look, transitions, selection bar, camera, lifecycle and button logic untouched.
+- _polymod_meta.json / README.txt: version 0.1.4, new styles, new checklist.
+- Not touched: input detection, hit windows, judgement, scoring, notes positions (receptors are still only offset
+  AFTER the game's update, as a delta that is removed exactly the next frame).
+
+2. INSPECTION RESULTS
+---------------------
+Receptor atlas (the two engines differ, so nothing is hard-coded to a frame name)
+- Preview #4: gameplay/notestyles/funkin/note-strumline.png (2019x810) + .xml; NoteStyle JSON funkin.json -> noteStrumline:
+  scale 0.7, offsets [0,0], prefixes staticLeft0 / pressLeft0 / confirmLeft0 ... (frames "pressLeft0001".."0004").
+- 0.8.x: preload/images/StrumlineNotes.png (2048x1024) + .xml with frames named "left press0000"; scale/prefixes come
+  from preload/data/notestyles/funkin.json (assetPath shared:noteStrumline).
+- The mod never names frames. In gameplay it animates the StrumlineNote sprites the game built through the ACTIVE NoteStyle.
+  Echo ghosts copy that sprite's own `frames`/`frame`/`offset`/`origin`/`scale`/`angle`/`antialiasing` (so pixel skins stay crisp).
+- StrumlineNote calls centerOffsets()+centerOrigin() on every animation change and every update, so each animation's full frame
+  is centred on the hitbox centre and the sprite's origin is that centre. Rotating about `origin` therefore IS rotating about the
+  receptor centre for every frame (static 235x230 canvas, press 149x146, confirm 235x230 ...). No pivot compensation is needed.
+  Ring centre = hitbox centre (spr.x + width/2).
+- Animation defaults (AnimationData): 24 fps, not looped. press = 4 frames, confirm = 4 frames, player confirm falls back
+  to static 0.15 s after finishing even if the key is still down (why "held" uses isKeyHeld, as since v0.1.2).
+
+Sounds (all three exist in 0.8.x preload/sounds; Preview 4 maps them through its compat table)
+  ClickDown.ogg   60.5 ms, 48 kHz stereo, peak -3.0 dB, RMS -23.7 dB, no tail   -> CHOSEN (short, clean, not clipping)
+  ClickUp.ogg     41.4 ms, peak -3.2 dB, RMS -22.2 dB                              -> used only as a fallback if ClickDown fails
+  confirmMenu.ogg 2.30 s,  peak -0.03 dB (full scale)                          -> rejected (long tail, restarts on every press)
+  p4 click-down.ogg is byte-identical to 0.8.x ClickDown.ogg (cmp).
+  NOTE: I cannot listen to audio. The choice is based on duration / level / envelope measurements and on where the game itself
+  uses these files (chart-editor mouse click). Please listen to it once in the panel (PREVIEW SOUND / P).
+
+Engine APIs checked in the three source trees (0.8.7, Preview 4 f0c1d9c, preview/public-playtest)
+  Strumline.getByDirection / isKeyHeld / strumlineNotes           same in all three
+  FunkinSound.load(sound, volume, looped, autoDestroy, autoPlay, persist, ...)   same first 6 params in all three;
+        p4: String -> funkin.assets.Paths.sound(); 0.8.x: String is passed to FlxSound.loadEmbedded as given
+        (the game's own call sites use FunkinSound.playOnce(Paths.sound('chartingSounds/ClickDown')))
+  FlxSound.play(forceRestart) / .volume / .length / .exists       Flixel ref; a finished non-autoDestroy sound keeps exists=true
+  FlxSpriteUtil.drawCircle(sprite, x, y, r, fill, ?lineStyle)     Flixel ref (LineStyle{thickness,color,...})
+  FlxSprite.loadGraphicFromSprite / .frames / .frame (setter resets frame size)   Flixel ref
+  FunkinSprite extends FlxAnimate in p4/preview; receptor frames are still FlxAtlasFrames (Sparrow), so ghosts can share them
+  PlayState: strumline zIndex 1001, player strumline added with add(), cameras = [camHUD]; ghosts/rings are inserted directly
+        before it (members.indexOf) and zIndex = strumline.zIndex - 1 so a later refresh() keeps them behind it
+  Differences handled through the adapter, not assumed identical: asset layout (compat Paths), FunkinSound.load String handling
+  (two key spellings tried), FlxAnimate-based FunkinSprite (nothing in the mod depends on FlxAnimate features).
+
+3. STYLE DESIGN (numbers are in ReceptorFX.hxc, identical in the harness)
+-------------------------------------------------------------------------
+  6 IMPACT RECOIL  3 phases per press: 0-50 ms target 7 px BACK (k=1500) -> 50-170 ms target 6 px FORWARD, scale 1.05
+                   (k=900, zeta 0.40) -> hold: 3 px forward, scale 0.97. Measured: -4.8 px back, +8.5 px past rest, settles at 0.
+  7 ORBIT SNAP     angular spring (k=620, zeta 0.34) + impulse per lane (960/830/830/960 deg/s, sign -,+,-,+): peaks about
+                   22/19/19/22 deg then reverses ~6 deg and settles. Position is computed from the angle as the arc of a
+                   26-30 px lever, so angle 0 <=> offset 0 (no drift). No scale change. Rotation is a delta on sprite.angle.
+  8 ECHO TRACE     main motion: 10 px toward direction, impulse 300 px/s; 3 ghosts chase it with springs k=300/170/100,
+                   alpha 0.50/0.32/0.18 x min(1, separation/3 px); hidden when separation ~0.
+  9 SHOCKWAVE      scale impulse 4.2 (peak ~1.075) + ring: radius 0.38->0.62 x hitbox width, ease-out cubic, 0.34 s,
+                   alpha 0.95*(1-u)^1.5, lane colour. A re-press within 120 ms makes the new ring 60% as strong.
+  10 LANE CASCADE  pressed lane: impulse 3.4 (peak ~1.08, hold 1.04). Neighbours: 0.26 s bell curve, +5% scale, -16% opacity
+                   x strength 1.0/0.62/0.38, delayed 50 ms per lane of distance. One cascade per 90 ms; a lane that is held or
+                   still pulsing is skipped. Writes only timers on the rig; never touches input, notes or judgement.
+
+4. TESTS ACTUALLY PERFORMED
+---------------------------
+  T1  Static checker /home/claude/tools/check.py (imports of both .hxc resolved against 0.8.7, Preview 4, preview/public-playtest
+      sources)                                                                                        RESULT: OK
+  T2  Bracket/paren/brace balance and a grep for hscript-unfriendly syntax (static, final, ?., ??, =>, interpolation) on both
+      modules                                                                                         RESULT: balanced, none used
+  T3  Python port of stepRig (showcase_harness/rfxsim.py) + 27 checks (showcase_harness/tests/sim_tests.py, log in
+      sim_tests_output.txt)                                                                           RESULT: 27/27 pass
+        - all 10 styles return EXACTLY to rest (offset, angle, scale, opacity, ghosts, ring) after 300 random presses, at 30/60/120/144/240 fps x 3 seeds
+        - peaks frame-rate independent (Recoil 8.5-8.7 px, Orbit 20-23 deg, Echo 11.2-11.6 px across 30-240 fps)
+        - Recoil goes back then forward on all 4 lanes; Orbit sign/size per lane, reverses, returns to 0
+        - Cascade: pressed lane strongest (1.08 vs 1.05/1.03/1.02), later and weaker with distance, no re-trigger while pulsing
+        - 200 random presses on one Orbit lane: exact 0 angle / 0 offset afterwards; style switch mid-hold returns to rest
+      CAVEAT: this tests the algorithm as ported to Python, not the HScript text itself.
+  T4  Asset inspection: atlas/XML/JSON parsed, sound files probed with ffprobe/astats/cmp (section 2)   RESULT: as listed
+  T5  Showcase MP4 probed with ffprobe: h264 High, 1920x1080, 60/1 fps, 5450 frames, yuv420p; AAC-LC 48 kHz stereo; 90.8 s  RESULT: meets spec
+  T6  Audio sync: AAC track decoded again, click onsets compared with the render's press events (e.g. 5.75, 7.05, 8.35, 9.65 s
+      expected vs 5.74/5.76, 7.04/7.06, 8.34/8.36, 9.64/9.66 s detected)                              RESULT: within 20 ms (detector resolution)
+  T7  Visual inspection of rendered frames of all five styles at the key moments (pull-back, snap, swing, reverse, ghosts,
+      ring, cascade)                                                                                  RESULT: as intended; Echo ghosts are subtle by design
+
+5. WHAT WAS NOT DONE / UNRESOLVED (recorded, not hidden)
+-------------------------------------------------------
+  U1  The HScript has never been compiled or run (no Haxe compiler could be installed here; the download was blocked, and I did
+      not work around that). Everything above is source reading + a Python port. First real run may show hscript-specific errors.
+      Every risky step is inside try/catch and reports to "Last error" in the panel instead of failing silently.
+  U2  The real game was not launched, so there is NO in-game capture. The MP4 is a harness render (see 6).
+  U3  Press sound path resolution on Preview 4 (legacy "assets/sounds/..." key through the compat map) is read from source, not tested.
+  U4  Ghost / ring insertion into PlayState (members.indexOf + insert + zIndex) is read from source, not tested; mods that
+      re-sort or iterate PlayState members could see 16 extra FlxSprites.
+  U5  Ring colours are the default FNF lane colours; they are not read from a custom NoteStyle.
+  U6  The settings preview uses the default note style (there is no active song on the Main Menu). In songs the real receptors are used.
+  U7  List scrolling: keys, wheel, tapping rows and tapping the scroll bar; there is no touch-drag scrolling yet.
+  U8  Strumline.fadeInArrows() tweens receptor alpha; Lane Cascade's opacity dip is a delta on top of it. If a cascade ran while
+      that tween is still running the final alpha could be off by one frame's dip; cascades only start after a press, i.e. after the intro.
+  U9  Press sound default is OFF at 50% (ClickDown is quiet, mean -23.7 dB). The MP4 plays it at 100%.
+  U10 Sound edge uses Strumline.isKeyHeld (real input); a controller/hitbox mapping that bypasses heldKeys would stay silent.
+
+6. THE SHOWCASE VIDEO - WHAT IS REAL AND WHAT IS SIMULATED
+----------------------------------------------------------
+  ReceptorFX_v0.1.4_Animation_Showcase.mp4 : 1920x1080, 60 fps, H.264 (crf 16, veryfast) + AAC 192k, 90.8 s.
+  Real:      receptor art - read from gameplay/notestyles/funkin/note-strumline.png/.xml through funkin.json (noteStrumline: path, scale 0.7,
+             per-direction prefixes), trimmed frames re-assembled with their frameX/frameY/frameWidth/frameHeight; lane spacing 112 (NOTE_SPACING);
+             press/confirm timing (24 fps, non-looped, confirm->static after 0.15 s); sound = the game's ClickDown.ogg unmodified.
+  Simulated: the motion (rfxsim.py = port of stepRig with the same constants); the compositing (Pillow) - NOT the game's renderer.
+  Not shown: notes, judgement, stage; confirm frames are used in the "repeated inputs" part to represent hits.
+  Layout per style (identical for all five): title 1.3 s -> single presses L,D,U,R (real time) -> all four lanes in 0.25x slow motion ->
+  repeated inputs (stream, jack, chord, long hold) -> rest check. Footer text on every frame says it is a harness render.
+  Re-render: edit ASSETS in render_showcase.py to your asset folder, then  python3 render_showcase.py full  (needs Pillow, numpy, ffmpeg).
+
+7. HOW TO TEST FIRST (suggested order)
+--------------------------------------
+  1) Install, open the panel: do all 10 rows show, does the list scroll, does "Last error" stay empty?
+  2) Try each new style in the preview (keys or tap), then PREVIEW SOUND / toggle sound.
+  3) Play one song per new style. If something is wrong, send me the "Last error" text from the panel.

@@ -1,0 +1,79 @@
+# AI HANDOFF - Receptor FX (read this first)
+
+Context file so another AI (e.g. ChatGPT) or developer can continue this project without the original chat.
+Current version: **Prototype v0.1.4**. Last updated 2026-11-28.
+
+## 0. The user and how to work with them
+- The owner (GitHub: Yahahahau) writes **Thai**; reply in Thai, keep code/identifiers in English. Works mostly on a **phone** (mobile build of V-Slice), so UI must be touch-friendly.
+- Their standing rules for this project:
+  - **Do not claim compatibility before real in-game tests.** Say plainly what was only read/simulated.
+  - Never hard-code menu positions; derive layout from what is on screen. Don't assume APIs are identical between game versions - inspect source first, use adapters. Don't invent APIs.
+  - Fix real errors, don't hide them (the panel shows "Last error"). Don't silently ignore failures; record unresolved issues.
+  - No Custom Animation Editor in the early versions. Hand-drawn/animated UI art is deferred to a later version (UI is plain shapes + text now).
+  - Incremental changes: don't rewrite from scratch or regress earlier functionality. Keep the existing five styles and ids unchanged.
+- Open question for the owner: label under a custom Options-style button. Recommended "MOTION" (alternatives ANIMS / PRESS / FEEL); custom button art not started.
+
+## 1. What the mod is
+Two HScript modules in `Receptor FX/scripts/modules/`:
+- `ReceptorFX.hxc` - class `ReceptorFXCore extends Module`, id `receptorfx.core`, priority 50. Animation engine, 10 styles, extra sprites, press sound, settings, gameplay hook.
+- `ReceptorFXMenu.hxc` - class `ReceptorFXMenu extends Module`, id `receptorfx.menu`, priority 60. Main Menu button + settings panel + preview. Talks to the core only through `ModuleHandler.getModule("receptorfx.core").scriptCall(name, args)`.
+- `_polymod_meta.json` (api_version "0.8.0", mod_version "0.1.4"), `shared/images/receptorfx/panelbg.png` (panel background; the mod falls back to a plain colour if missing).
+
+### Core public API (scriptCall)
+`getStyle`, `setStyle(style, save)`, `getSoundEnabled`, `getSoundVolume`, `setSound(enabled, volume, save)`, `playPressSound(force)`,
+`makeRig(sprites)`, `stepRig(rig, elapsed, style)`, `releaseRig(rig)`, `attachEffects(rig, host, beforeObj, cameras)`, `destroyRig(rig)`,
+`isPressAnim(receptor)`, `engineLabel`, `isPreviewEngine`, `reportError(msg)`; fields `styleNames`, `styleDescriptions`, `lastError`.
+
+### Settings (Save.instance.getModOptions("receptor-fx"))
+`{style:Int 0..9, soundEnabled:Bool, soundVolume:Float 0..1}`. Old saves only have `style`; the other keys default to false / 0.5.
+Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IMPACT RECOIL, 6 ORBIT SNAP, 7 ECHO TRACE, 8 SHOCKWAVE, 9 LANE CASCADE. **Never renumber.**
+
+## 2. Animation engine (core design - keep it)
+- Runs from `FlxG.signals.postUpdate` (after the whole game update) with a **watchdog fallback** on the module's `onUpdate` (engages if the signal was silent for >6 update calls). Hook is re-registered (remove+add) on every state change because modules can be built on a loading thread.
+- Each receptor has damped springs for offset x/y, scale x/y and (v0.1.4) rotation. Integration is sub-stepped (1/120 s, max elapsed 0.1 s), scale clamped 0.5-1.6, no allocation per frame/press (arrays built once in `makeRig`).
+- Output is applied as a **delta on top of what the game set** and removed exactly next frame (`applyToSprite`): `x/y`, `scale`, `angle`, `alpha`. Resting receptors are skipped entirely. `releaseRig` restores everything.
+- "Held" = `Strumline.isKeyHeld(dir)` OR receptor animation is press/confirm/confirm-hold (covers Botplay and the player-confirm-falls-back-to-static case). Sound uses real key state only (`rig.keyMode`, `rig.kd`).
+- Per-style numbers are at the top of `ReceptorFX.hxc` (`RECOIL_*`, `ORBIT_*`, `ECHO_*`, `SHOCK_*`, `RING_*`, `CASCADE_*`) and in `stepRig`. **`tools/showcase_harness/rfxsim.py` is a line-by-line Python port with the same constants; change both together** and re-run `tools/showcase_harness/tests/sim_tests.py`.
+- Orbit Snap: position is derived from the angle (lever arc), so angle 0 <=> offset 0 (no drift). The game re-centres `origin` (centerOffsets/centerOrigin) on every animation change, so rotating about `origin` = rotating about the receptor centre.
+- Lane Cascade is visual only (timers on the rig). Echo Trace ghosts = FlxSprites sharing the receptor's `frames`, chasing with softer springs. Shockwave ring = one 256px bitmap drawn with `FlxSpriteUtil.drawCircle`, shared by 4 sprites, tinted per lane.
+- Extra sprites are inserted into the host group directly before the strumline (`attachEffects`), `zIndex = before.zIndex - 1`, same cameras. Failure only disables those two styles (`rig.fxFailed`) and reports an error.
+- Press sound: `FunkinSound.load(Paths.sound("chartingSounds/ClickDown"), 1.0, false, false, false, true)` once, then `play(true)` per press; fallback ClickUp; min gap 20 ms; at most one per frame.
+
+## 3. Settings panel (Menu module)
+- Button: FlxSprite + FlxText on `camControls`/main camera, constant size, position found by obstacle detection (menu items are a column obstacle; HUD sprites too), throttled relayout, health check every 0.25 s rebuilds it if state/camera/membership is gone.
+- Panel: a `MusicBeatSubState` (falls back to `FlxSubState`) with its **own overlay FlxCamera** (`bgColor=0x00000000`, added last) so mobile Options/Back buttons can't cover it. Main Menu state frozen while open (`persistentUpdate=false`).
+- Open/close animation uses parallel arrays (`animObjs/animBX/animBY/animDX/animDY/animDelay/animAlpha`), ease-out cubic, closing at 3x speed. v0.1.4 adds a scrolling list (`visRows`, `scrollPos`, `barPos`, `layoutRows`) and a sound card.
+- Preview: 4 real `StrumlineNote`s (default note style) that are only faded, never moved, so they never fight the rig's delta offsets; hit boxes are invisible `makeBox` sprites tested with `TouchUtil.overlaps(sprite, panelCam)`.
+- Keys in the panel: UP/DOWN, wheel, ENTER/BACK; **T** sound on/off, **V** volume +10%, **P** play sound. (Not S/A/D/W: those are note keys.)
+
+## 4. Engine facts verified from source (V-Slice 0.8.7 and Preview #4, commit f0c1d9c)
+- Preview 4 has a new asset system (`funkin.assets.*`, `FunkinAssetCache`) with a compat `Paths` map so legacy-layout mods (`shared/images/...`) still load. Detect with `ReflectUtil.getClassNameOf("funkin.assets.FunkinAssetCache")`.
+- Receptor atlas: P4 `gameplay/notestyles/funkin/note-strumline.png/.xml` (frames `pressLeft0001`...), 0.8.x `preload/images/StrumlineNotes.*` (frames `left press0000`). Prefixes/scale 0.7 come from the NoteStyle JSON; never hard-code frame names.
+- Sounds: 0.8.x `preload/sounds/chartingSounds/ClickDown.ogg`; P4 `ui/editors/chart-editor/charting-sounds/click-down.ogg` (byte-identical).
+- `Strumline.getByDirection`, `isKeyHeld`, `strumlineNotes` exist in all; Strumline zIndex 1001 in PlayState, cameras `[camHUD]`.
+- `MainMenuState.canInteract` is a getter backed by `uiStateMachine`. The Options button lives on `camControls` (a FunkinCamera added after the main one). `FlxCamera` defaults to an opaque bgColor. `FunkinSprite.makeSolidColor` shares a cached 2x2 graphic, so the mod uses `FlxSprite.makeGraphic(1,1,color,true)` + scale.
+- HScript: `override` required on module callbacks; no `static`/`final`/`?.`/`??`; instance fields only.
+- Reference sources (not in this repo): FunkinCrew/Funkin (tag v0.8.x; preview/public-playtest commit f0c1d9c) and FunkinCrew/funkin.assets.
+
+## 5. History of real bugs (so they are not re-introduced)
+1. Panel was covered by mobile Options/ARROWS buttons -> own overlay camera, hide the Main Menu button while open.
+2. Preview arrows ran off screen -> slots computed from the safe area.
+3. Button size varied with the selected item -> constant size.
+4. Button missing / unpressable after a song or Story return (root cause not proven) -> health checks + rebuild, hook re-registration on state change, dual drivers, panel as MusicBeatSubState. **Owner has not confirmed this is fixed.**
+5. Animation lost after changing songs -> hook re-registration, press/confirm detection plus `isKeyHeld`, per-strumline error blocking, settings re-read if the first load failed. **Not confirmed.**
+6. Cards overlapped (gap 4px) -> column gap 64.
+
+## 6. Status (be honest about it)
+- **Nothing has been compiled or run in the game.** No Haxe compiler was available when writing (downloads blocked). Validation so far: `tools/static_check.py` (imports resolved against engine source trees, bracket balance), the Python port + 27 tests, asset inspection.
+- The showcase video `docs/ReceptorFX_v0.1.4_Animation_Showcase.mp4` is a **harness render** (real atlas + real sound + ported maths), not a game capture.
+- Unresolved list: `docs/DEV_REPORT.txt` section 5 (sound path on Preview 4, ghost insertion into PlayState, ring colours fixed to default FNF lane colours, preview uses default NoteStyle, no touch-drag scrolling, fadeInArrows alpha interplay).
+
+## 7. How to work on it
+1. Read `Receptor FX/scripts/modules/ReceptorFX.hxc` top to bottom (about 1200 lines); then the Menu module.
+2. If you change a style: edit constants in both `ReceptorFX.hxc` and `tools/showcase_harness/rfxsim.py`, run `python3 tools/showcase_harness/tests/sim_tests.py`.
+3. `python3 tools/static_check.py "Receptor FX" <engine>/source [<engine2>/source ...]` should print `OK`.
+4. Re-render video: set `ASSETS` in `render_showcase.py` to a checkout of funkin.assets (preview layout), `python3 render_showcase.py full` (needs Pillow, numpy, ffmpeg).
+5. Update `README` checklist + `CHANGELOG.md`; say what was not tested.
+
+## 8. Ideas not started
+- Touch-drag list scrolling; ring colours from the NoteStyle; per-style intensity slider; user-chosen sound; hand-drawn animated UI and a custom Main Menu button art (label MOTION?); testing on both engine versions and reporting the panel's "Last error" text back.
