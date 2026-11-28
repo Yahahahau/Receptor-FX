@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextureAtlas imagePath="motionButton.png">
+	<!-- Receptor FX: original art, made by tools/button_art/make_button.py -->
+	<SubTexture name="idle0000" x="0" y="0" width="211" height="212" frameX="-37" frameY="-38" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="hold0000" x="213" y="0" width="197" height="199" frameX="-44" frameY="-43" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="confirm0000" x="412" y="0" width="280" height="270" frameX="0" frameY="0" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="confirm0001" x="694" y="0" width="280" height="270" frameX="0" frameY="0" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="confirm0002" x="0" y="272" width="280" height="270" frameX="0" frameY="0" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="confirm0003" x="282" y="272" width="280" height="269" frameX="0" frameY="0" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="confirm0004" x="564" y="272" width="280" height="268" frameX="0" frameY="0" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="confirm0005" x="0" y="544" width="280" height="266" frameX="0" frameY="0" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="confirm0006" x="282" y="544" width="280" height="262" frameX="0" frameY="0" frameWidth="280" frameHeight="270"/>
+	<SubTexture name="confirm0007" x="564" y="544" width="211" height="212" frameX="-37" frameY="-38" frameWidth="280" frameHeight="270"/>
+</TextureAtlas>

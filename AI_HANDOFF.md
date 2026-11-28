@@ -1,7 +1,7 @@
 # AI HANDOFF - Receptor FX (read this first)
 
 Context file so another AI (e.g. ChatGPT) or developer can continue this project without the original chat.
-Current version: **Prototype v0.1.5**. Last updated 2026-11-28.
+Current version: **Prototype v0.1.6**. Last updated 2026-11-28.
 
 ## 0. The user and how to work with them
 - The owner (GitHub: Yahahahau) writes **Thai**; reply in Thai, keep code/identifiers in English. Works mostly on a **phone** (mobile build of V-Slice), so UI must be touch-friendly.
@@ -11,7 +11,7 @@ Current version: **Prototype v0.1.5**. Last updated 2026-11-28.
   - Fix real errors, don't hide them (the panel shows "Last error"). Don't silently ignore failures; record unresolved issues.
   - No Custom Animation Editor in the early versions. Hand-drawn/animated UI art is deferred to a later version (UI is plain shapes + text now).
   - Incremental changes: don't rewrite from scratch or regress earlier functionality. Keep the existing five styles and ids unchanged.
-- Open question for the owner: label under a custom Options-style button. Recommended "MOTION" (alternatives ANIMS / PRESS / FEEL); custom button art not started.
+- Button label: v0.1.6 uses "MOTION" (my recommendation; owner has not explicitly confirmed). Regenerate with `python3 tools/button_art/make_button.py "Receptor FX/images/receptorfx" --label NAME`.
 
 ## 1. What the mod is
 Two HScript modules in `Receptor FX/scripts/modules/`:
@@ -60,6 +60,11 @@ Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IM
   - `FreeplayState.build()` returns `new MainMenuState(true)` with Freeplay as a substate; PlayState/Story return via `FlxG.switchState(new MainMenuState())`; `MainMenuState.create()` does `FlxG.cameras.reset(new FunkinCamera('mainMenu'))`, then `super.create()` last. `ModuleHandler.onStateSwitchComplete` fires on `FlxG.signals.postStateSwitch` (after `create`). Module cache is only cleared by `forceReloadAssets` (debug/hot reload) so `onDestroy` is not the cause. Preview 4 adds `Transition` (loading substates) and `QuickPanelState`.
   - So v0.1.5 is defensive: immediate rebuild + back-off, re-add / re-camera / bring-to-front (max 6 per screen), second `postStateSwitch` listener, stale-camera fallback. If it still happens, ask for the exact route and the panel's "Last error"; consider logging button state to a visible overlay.
 - Low-end flag: smoothed frame time (`frameAvg`, alpha 0.04) -> `lowEnd` on > 32 ms, off < 22 ms, in BOTH modules independently. Effects listed in README.txt "CHANGES IN 0.1.5". `MAX_STEPS = 3` is mirrored in `rfxsim.py`.
+
+## 4c. v0.1.6 Main Menu picture button (learned from Mobile Like PC v1.7.0)
+- The owner uses **Mobile Like PC** (MLPC, Apache-2.0) and sent it as a reference. MLPC builds its "ARROWS" button with `Type.createInstance(FunkinOptionsButton, [x, y, callback, instant])`, replaces `frames` with its own Sparrow atlas (idle/hold/confirm), adds it to `FlxG.state` on `state.camControls`, places it at `optionsButton.y - height - 15`, mirrors the stock button's alpha, sets `active/enabled = canInteract || confirming`, and on return calls `resetCallbacks()` + `animation.play("idle")`. It builds on `onStateChangeEnd` (targetState isOfType MainMenuState) and removes on `onStateChangeBegin`.
+- Receptor FX does the same (`tickSpriteButton`, `createSpriteButton`, `placeSpriteButton`, `dropSpriteButton` in ReceptorFXMenu.hxc) but keeps its own health checks, and stacks above MLPC's button instead of overlapping it. Class path: 0.8.x `funkin.mobile.ui.mainmenu.FunkinOptionsButton`, P4 `funkin.touch.ui.FunkinOptionsButton`. Fallback: v0.1.5 text button (`spriteMode = 0`).
+- Do not copy MLPC art/code into this repo; only the technique.
 
 ## 5. History of real bugs (so they are not re-introduced)
 1. Panel was covered by mobile Options/ARROWS buttons -> own overlay camera, hide the Main Menu button while open.

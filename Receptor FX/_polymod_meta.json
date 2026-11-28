@@ -1,13 +1,13 @@
 {
 	"title": "Receptor FX",
-	"description": "Prototype v0.1.5 (experimental) - adds receptor press animations (Press Down, Directional, Bounce, Directional Pop, Impact Recoil, Orbit Snap, Echo Trace, Shockwave, Lane Cascade) and an optional press sound. Open it from the RECEPTOR FX button on the Main Menu.",
+	"description": "Prototype v0.1.6 (experimental) - adds receptor press animations (Press Down, Directional, Bounce, Directional Pop, Impact Recoil, Orbit Snap, Echo Trace, Shockwave, Lane Cascade) and an optional press sound. Open it from the RECEPTOR FX button on the Main Menu.",
 	"contributors": [
 		{
 			"name": "Receptor FX",
-			"role": "Prototype v0.1.5"
+			"role": "Prototype v0.1.6"
 		}
 	],
 	"api_version": "0.8.0",
-	"mod_version": "0.1.5",
+	"mod_version": "0.1.6",
 	"license": "Apache-2.0"
 }

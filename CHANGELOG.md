@@ -1,4 +1,8 @@
 # Changelog
+## 0.1.6
+- Main Menu button on phones: the game's FunkinOptionsButton with original "MOTION" art (idle/hold/confirm), on camControls above the stock Options button, stacking above other mods' buttons (e.g. Mobile Like PC "ARROWS"). Text button kept as fallback (desktop / failure).
+- Main Menu detection via Std.isOfType (subclasses count).
+- tools/button_art/make_button.py generates the atlas; docs/v0.1.6_menu_button_mock.png is a mock layout (not a capture).
 ## 0.1.5
 - Main Menu button: rebuilt immediately when lost (back-off on failure), sprites re-attached / re-camera'd / moved to front instead of only rebuilt, extra postStateSwitch listener, stale-camera fallback. Real cause not reproduced (untested in game).
 - Low-end phones: automatic low-end flag from smoothed frame time; panel animation ~2x faster, unchanged sprites skipped, fewer layout scans, no per-frame array in the preview; gameplay physics capped at 3 sub-steps, one isKeyHeld call per lane, Echo Trace single ghost when low-end.

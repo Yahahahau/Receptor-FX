@@ -12,11 +12,13 @@ import funkin.play.notes.StrumlineNote;
 import funkin.ui.AtlasText;
 import funkin.ui.MusicBeatSubState;
 import funkin.ui.FullScreenScaleMode;
+import funkin.ui.mainmenu.MainMenuState;
+import funkin.graphics.FunkinCamera;
 import funkin.util.ReflectUtil;
 import funkin.util.TouchUtil;
 
 /**
- * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.5)
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.6)
  *
  * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
  *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
@@ -85,6 +87,17 @@ class ReceptorFXMenu extends Module
 
 	// v0.1.5: button rebuild back-off, and an automatic "low-end device" flag (slow frames -> lighter work).
 	var buttonFails:Int = 0;
+
+	// v0.1.6: on phones the button is the game's own FunkinOptionsButton class with our art
+	// (images/receptorfx/motionButton): real hold / confirm animation, haptics and confirm sound,
+	// on the state's camControls camera, stacked above the stock Options button.
+	// Desktop builds (class not compiled) or any failure fall back to the plain text button.
+	var OPTIONS_BUTTON_CLASSES:Array<String> = ["funkin.touch.ui.FunkinOptionsButton", "funkin.mobile.ui.mainmenu.FunkinOptionsButton"];
+	var BUTTON_ATLAS:String = "receptorfx/motionButton";
+	var SPRITE_SCALE:Float = 0.7;
+	var spriteBtn:Dynamic = null;
+	var spriteMode:Int = -1; // -1 not decided yet, 1 sprite button, 0 text button
+	var spriteFailures:Int = 0;
 	var buttonAge:Float = 0;
 	var frontCooldown:Float = 0;
 	var frontMoves:Int = 0;
@@ -219,7 +232,7 @@ class ReceptorFXMenu extends Module
 			{
 				// New state: everything we made belonged to the old one and is gone with it.
 				lastState = st;
-				stateIsMain = (ReflectUtil.getClassNameOf(st) == MAIN_MENU_CLASS);
+				stateIsMain = isMainMenu(st);
 				forgetState();
 			}
 
@@ -240,6 +253,12 @@ class ReceptorFXMenu extends Module
 			if (!stateIsMain) return;
 
 			if (openBlock > 0) openBlock--;
+
+			if (spriteMode != 0)
+			{
+				tickSpriteButton(st, frameElapsed);
+				if (spriteMode == 1) return;
+			}
 
 			ensureButton(frameElapsed);
 			if (buttonBox == null) return;
@@ -290,6 +309,7 @@ class ReceptorFXMenu extends Module
 	function forgetState():Void
 	{
 		if (panel != null) teardownPanel(false);
+		spriteBtn = null; // it belonged to the old state, which destroyed it
 
 		buttonState = null;
 		buttonCam = null;
@@ -404,6 +424,245 @@ class ReceptorFXMenu extends Module
 		}
 	}
 
+	/** Main Menu, including subclasses (a mod may extend it) - not only the exact class name. */
+	function isMainMenu(st:Dynamic):Bool
+	{
+		try { if (Std.isOfType(st, MainMenuState)) return true; } catch (e:Dynamic) {}
+		return ReflectUtil.getClassNameOf(st) == MAIN_MENU_CLASS;
+	}
+
+	function resolveOptionsButtonClass():Dynamic
+	{
+		for (name in OPTIONS_BUTTON_CLASSES)
+		{
+			try
+			{
+				var cls:Dynamic = Type.resolveClass(name);
+				if (cls != null) return cls;
+			}
+			catch (e:Dynamic) {}
+		}
+		return null;
+	}
+
+	/** Creates / checks / positions the sprite button. Sets spriteMode to 0 (text button) when it can't be used. */
+	function tickSpriteButton(st:Dynamic, elapsed:Float):Void
+	{
+		try
+		{
+			if (spriteMode == -1)
+			{
+				spriteMode = (resolveOptionsButtonClass() != null) ? 1 : 0;
+				if (spriteMode == 0) return;
+			}
+
+			if (spriteBtn != null)
+			{
+				var ok:Bool = (buttonState == st) && spriteBtn.exists;
+				healthTimer += elapsed;
+				if (ok && healthTimer >= 0.12)
+				{
+					healthTimer = 0;
+					ok = buttonCam != null && FlxG.cameras.list.indexOf(buttonCam) >= 0;
+					if (ok && st.members.indexOf(spriteBtn) < 0) st.add(spriteBtn);
+					if (ok && (spriteBtn.cameras == null || spriteBtn.cameras.length == 0 || spriteBtn.cameras[0] != buttonCam)) spriteBtn.cameras = [buttonCam];
+				}
+				if (!ok) dropSpriteButton();
+			}
+
+			if (spriteBtn == null)
+			{
+				retryTimer -= elapsed;
+				if (retryTimer > 0) return;
+				createSpriteButton(st);
+				buttonFails = 0;
+			}
+
+			// Same timing as the text button: quick while the menu settles (other mods add their buttons), then rare.
+			buttonAge += elapsed;
+			layoutTimer += elapsed;
+			var interval:Float = (buttonAge < 2.0) ? 0.25 : (lowEnd ? 3.0 : 1.5);
+			if (layoutTimer >= interval && st.subState == null)
+			{
+				layoutTimer = 0;
+				placeSpriteButton(st);
+			}
+
+			// Behave like the stock Options button: follow its fade (it fades out when leaving the menu),
+			// only accept taps while the menu accepts input.
+			var canUse:Bool = (panel == null) && openBlock <= 0 && menuCanInteract();
+			var confirming:Bool = spriteBtn.confirming == true;
+			spriteBtn.active = canUse || confirming;
+			spriteBtn.enabled = spriteBtn.active;
+
+			var stock:Dynamic = null;
+			try { stock = st.optionsButton; } catch (e2:Dynamic) {}
+			buttonFade += (1 - buttonFade) * (1 - Math.exp(-9 * elapsed));
+			var a:Float = buttonFade;
+			if (stock != null && stock != spriteBtn && stock.alpha < a) a = stock.alpha;
+			spriteBtn.alpha = a;
+
+			if (canUse && FlxG.keys != null && FlxG.keys.justPressed.M) openPanel();
+		}
+		catch (e:Dynamic)
+		{
+			spriteFailures++;
+			reportMenuError("Image button failed (" + spriteFailures + "), " + (spriteFailures >= 3 ? "using the text button from now on" : "retrying") + ": " + e);
+			dropSpriteButton();
+			retryTimer = 0.3;
+			if (spriteFailures >= 3) spriteMode = 0;
+		}
+	}
+
+	function createSpriteButton(st:Dynamic):Void
+	{
+		var cls:Dynamic = resolveOptionsButtonClass();
+		if (cls == null) { spriteMode = 0; return; }
+
+		var atlas:Dynamic = Paths.getSparrowAtlas(BUTTON_ATLAS);
+		if (atlas == null) throw "button art missing (" + BUTTON_ATLAS + ")";
+
+		// The state's control camera (made by the game for its mobile buttons); create it the same way if missing.
+		var cam:Dynamic = null;
+		try { cam = st.camControls; } catch (e:Dynamic) {}
+		if (cam == null || FlxG.cameras.list.indexOf(cam) < 0)
+		{
+			cam = new FunkinCamera("camControls");
+			FlxG.cameras.add(cam, false);
+			cam.bgColor = 0x00000000;
+			try { st.camControls = cam; } catch (e2:Dynamic) {}
+		}
+
+		var self = this;
+		var btn:Dynamic = Type.createInstance(cls, [0, 0, function() { self.onSpriteButtonConfirmed(); }, false]);
+		btn.frames = atlas;
+		btn.animation.addByPrefix("idle", "idle", 24, false);
+		btn.animation.addByPrefix("hold", "hold", 24, false);
+		btn.animation.addByPrefix("confirm", "confirm", 24, false);
+		btn.animation.play("idle");
+		btn.scale.set(SPRITE_SCALE, SPRITE_SCALE);
+		btn.updateHitbox();
+		btn.scrollFactor.set(0, 0);
+		btn.cameras = [cam];
+		btn.alpha = 0;
+		st.add(btn);
+
+		spriteBtn = btn;
+		buttonState = st;
+		buttonCam = cam;
+		buttonFade = 0;
+		buttonAge = 0;
+		layoutTimer = 0;
+		placeSpriteButton(st);
+	}
+
+	function onSpriteButtonConfirmed():Void
+	{
+		try
+		{
+			if (destroyed || panel != null || spriteBtn == null) return;
+			if (FlxG.state != buttonState || FlxG.state.subState != null) return;
+			openPanel();
+		}
+		catch (e:Dynamic) { reportMenuError("Could not open the panel: " + e); }
+	}
+
+	/**
+	 * Above the stock Options button (same column, centred on it). If another mod already has a button there
+	 * (for example Mobile Like PC's ARROWS button), go above that one too; if the column is full, to the right
+	 * of the Options button; without an Options button (controller in use), bottom-left of the safe area.
+	 */
+	function placeSpriteButton(st:Dynamic):Void
+	{
+		if (spriteBtn == null) return;
+		var cam:Dynamic = buttonCam;
+		var w:Float = spriteBtn.width;
+		var h:Float = spriteBtn.height;
+		var gap:Float = 15;
+		var safeLeft:Float = MARGIN + FullScreenScaleMode.gameCutoutSize.x / 2;
+
+		// Everything else drawn on the control camera (and small sprites on other cameras) is an obstacle.
+		var obstacles:Array<Dynamic> = [];
+		var stock:Dynamic = null;
+		try { stock = st.optionsButton; } catch (e:Dynamic) {}
+		for (member in st.members)
+		{
+			if (member == null || member == spriteBtn) continue;
+			if (!Std.isOfType(member, FlxSprite)) continue;
+			if (!member.exists || !member.visible) continue;
+			var mc:Dynamic = (member.camera != null) ? member.camera : cam;
+			var r = screenRect(member, mc);
+			if (r == null) continue;
+			if (r.w > FlxG.width * 0.6 || r.h > FlxG.height * 0.6) continue;
+			obstacles.push(r);
+		}
+		var items:Array<Dynamic> = getMenuItems();
+		for (item in items)
+		{
+			var ir = screenRect(item, item.camera != null ? item.camera : cam);
+			if (ir != null) obstacles.push(ir);
+		}
+
+		var x:Float = safeLeft;
+		var y:Float = FlxG.height - 210 - h - gap;
+		var sr:Dynamic = (stock != null && stock.visible) ? screenRect(stock, stock.camera != null ? stock.camera : cam) : null;
+		if (sr != null)
+		{
+			x = sr.x + (sr.w - w) / 2;
+			y = sr.y - h - gap;
+		}
+		if (x < safeLeft) x = safeLeft;
+
+		// Climb above whatever is in the way.
+		var guard:Int = 0;
+		var hit:Dynamic = firstHit(x, y, w, h, obstacles);
+		while (hit != null && guard < 12)
+		{
+			y = hit.y - h - gap;
+			hit = firstHit(x, y, w, h, obstacles);
+			guard++;
+		}
+
+		if (y < MARGIN || hit != null)
+		{
+			// Column is full: right of the Options button, or anywhere free on the left edge.
+			if (sr != null)
+			{
+				x = sr.x + sr.w + gap;
+				y = sr.y + (sr.h - h) / 2;
+			}
+			if (firstHit(x, y, w, h, obstacles) != null)
+			{
+				var fy:Float = findFreeY(x, y, w, h, obstacles);
+				if (fy >= 0) y = fy;
+				else reportMenuError("No free space for the Main Menu button; it may overlap another button.");
+			}
+		}
+
+		spriteBtn.x = x;
+		spriteBtn.y = y;
+		lastMemberCount = st.members.length;
+	}
+
+	function firstHit(x:Float, y:Float, w:Float, h:Float, obstacles:Array<Dynamic>):Dynamic
+	{
+		for (r in obstacles)
+			if (x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y) return r;
+		return null;
+	}
+
+	function dropSpriteButton():Void
+	{
+		if (spriteBtn != null)
+		{
+			try { if (buttonState != null) buttonState.remove(spriteBtn, true); } catch (e:Dynamic) {}
+			try { spriteBtn.destroy(); } catch (e2:Dynamic) {}
+		}
+		spriteBtn = null;
+		buttonState = null;
+		buttonCam = null;
+	}
+
 	function discardButton():Void
 	{
 		try
@@ -453,6 +712,21 @@ class ReceptorFXMenu extends Module
 
 	function setButtonVisible(value:Bool):Void
 	{
+		if (spriteBtn != null)
+		{
+			try
+			{
+				spriteBtn.visible = value;
+				if (value)
+				{
+					// Same as the game does when it gives a button back: idle pose, fresh input handlers.
+					spriteBtn.resetCallbacks();
+					spriteBtn.animation.play("idle");
+					spriteBtn.enabled = true;
+				}
+			}
+			catch (e:Dynamic) {}
+		}
 		if (buttonBox != null) buttonBox.visible = value;
 		if (buttonTitle != null) buttonTitle.visible = value;
 		if (buttonDesc != null) buttonDesc.visible = value;
@@ -876,7 +1150,7 @@ class ReceptorFXMenu extends Module
 		title.scrollFactor.set(0, 0);
 		addAnim(title, 0, -50, 0.0, 1);
 
-		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.5 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.6 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
 		addAnim(sub, 0, -30, 0.08, 1);
 
 		var rowY:Float = sub.y + sub.height + 22;
@@ -1514,5 +1788,7 @@ class ReceptorFXMenu extends Module
 		}
 		if (updateHook != null) FlxG.signals.postUpdate.remove(updateHook);
 		if (stateHook != null) FlxG.signals.postStateSwitch.remove(stateHook);
+		try { dropSpriteButton(); } catch (e3:Dynamic) {}
+		try { discardButton(); } catch (e4:Dynamic) {}
 	}
 }
