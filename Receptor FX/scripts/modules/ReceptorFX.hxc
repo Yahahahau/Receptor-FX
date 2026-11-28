@@ -3,13 +3,14 @@ import flixel.FlxSprite;
 import flixel.util.FlxSpriteUtil;
 import funkin.audio.FunkinSound;
 import funkin.modding.module.Module;
+import funkin.modding.module.ModuleHandler;
 import funkin.play.PlayState;
 import funkin.save.Save;
 import funkin.util.ReflectUtil;
 import haxe.Timer;
 
 /**
- * RECEPTOR FX — core (Prototype v0.1.11)
+ * RECEPTOR FX — core (Prototype v0.1.12)
  *
  * Animates the player's receptor arrows when you press them.
  * Purely visual: it only nudges the receptor sprites' x / y / scale after the game has finished its update,
@@ -115,6 +116,38 @@ class ReceptorFXCore extends Module
 
 	var updateHook:Dynamic = null;
 	var destroyed:Bool = false;
+	var MODULE_ID:String = "receptorfx.core";
+	// PlayState sends a DESTROY event to EVERY module when a song ends (performCleanup -> ModuleHandler.callEvent),
+	// not only when mods are really reloaded. So onDestroy only marks a check; the next frame we ask ModuleHandler
+	// whether we are still the registered module. Still registered -> it was just a song ending, keep running.
+	var instanceToken:Float = -1;
+	var destroyPending:Bool = false;
+	var destroyInSong:Bool = false;
+
+	function getInstanceToken():Float
+	{
+		return instanceToken;
+	}
+
+	function stillRegistered():Bool
+	{
+		try
+		{
+			var m:Dynamic = ModuleHandler.getModule(MODULE_ID);
+			if (m == null) return false;
+			var t:Dynamic = m.scriptCall("getInstanceToken", []);
+			return t == instanceToken;
+		}
+		catch (e:Dynamic) {}
+		// Could not ask: a DESTROY that came while a song was ending is the PlayState one.
+		return destroyInSong;
+	}
+
+	function destroyLooksReal():Bool
+	{
+		destroyPending = false;
+		return !stillRegistered();
+	}
 
 	// Two independent drivers: the FlxG post-update signal (preferred: runs after the whole game update)
 	// and the module's own update event. If the signal ever stops calling us, the module event takes over.
@@ -128,6 +161,7 @@ class ReceptorFXCore extends Module
 	public function new()
 	{
 		super("receptorfx.core", 50);
+		instanceToken = Math.random() + 1;
 
 		loadSettings();
 
@@ -1132,6 +1166,7 @@ class ReceptorFXCore extends Module
 	function tick():Void
 	{
 		if (destroyed) return;
+		if (destroyPending && destroyLooksReal()) { shutDown(); return; }
 
 		var dt:Float = FlxG.elapsed;
 		if (dt > 0 && dt < 0.25)
@@ -1248,8 +1283,10 @@ class ReceptorFXCore extends Module
 	{
 		super.onDestroy(event);
 
-		// Mods reloaded or disabled: give the receptors back exactly as they were and unhook.
-		destroyed = true;
+		// The song is over (PlayState sends DESTROY to all modules) or mods are reloading: in both cases give the
+		// receptors back and stop the sound now. Whether we switch off for good is decided next frame (stillRegistered).
+		destroyPending = true;
+		try { destroyInSong = Std.isOfType(FlxG.state, PlayState); } catch (e0:Dynamic) { destroyInSong = false; }
 		try { destroyRig(gameRig); } catch (e:Dynamic) {}
 		gameRig = null;
 		gameStrumline = null;
@@ -1258,6 +1295,12 @@ class ReceptorFXCore extends Module
 			try { pressSound.stop(); pressSound.destroy(); } catch (e2:Dynamic) {}
 			pressSound = null;
 		}
+	}
+
+	/** Mods really reloaded / disabled: unhook for good. */
+	function shutDown():Void
+	{
+		destroyed = true;
 		if (updateHook != null) FlxG.signals.postUpdate.remove(updateHook);
 	}
 }

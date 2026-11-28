@@ -1,4 +1,4 @@
-RECEPTOR FX - Prototype v0.1.11 (experimental)
+RECEPTOR FX - Prototype v0.1.12 (experimental)
 =============================================
 Adds animations to your receptor arrows (the grey arrows you press) in Friday Night Funkin' V-Slice.
 
@@ -40,6 +40,15 @@ STYLES
   LANE CASCADE     - (10) pressing a lane pulses it (~8%); the other lanes answer later the further away they are
                      (50 ms per lane, max ~5%), with smooth scale + slight opacity dip. Visual only.
   Styles 1-5 (OFF ... DIRECTIONAL POP) are unchanged from v0.1.3, same numbers, same saved ids 0-4.
+
+CHANGES IN 0.1.12  (THE REAL CAUSE: the button vanished after playing a song)
+  - Found in the game's source (stable, Preview 4 and v0.9 Preview all do it): when a song ends, the game sends a
+    "DESTROY" message to EVERY mod module - the same message it sends when mods are really reloaded. Receptor FX took it
+    as "the mod is being shut down", removed its Main Menu button and stopped for good, until the game was restarted.
+    The same message also stopped the arrow animations from the second song on.
+  - Now the message only makes Receptor FX check, one frame later, whether it is really unloaded. When it is still
+    loaded (a song just ended) it keeps running: the button comes back on the Main Menu, the animations keep working.
+  - NOT TESTED IN THE GAME (only read from the source and checked by the static tools).
 
 CHANGES IN 0.1.11  (Main Menu button vanished after coming back from Freeplay)
   - The game gives its own Options / Back buttons a reset (idle pose, fresh input handlers) when the Main Menu comes back

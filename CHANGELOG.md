@@ -1,4 +1,6 @@
 # Changelog
+## 0.1.12
+- ROOT CAUSE of the vanishing Main Menu button: PlayState.performCleanup() dispatches DESTROY through ModuleHandler.callEvent to ALL modules when a song ends (stable 3724, P4 4048, Preview 4187), the same event clearModuleCache() sends on a real reload. Both modules set destroyed=true and unhooked -> menu button gone and core effects dead until restart. Now onDestroy only sets destroyPending; next tick stillRegistered() compares ModuleHandler.getModule(id).scriptCall("getInstanceToken") with our token; real shutdown (shutDown()) only if not registered. Core still restores the rig/stops the sound immediately. Not run in the game.
 ## 0.1.11
 - FIX (read from V-Slice Preview source, not run in the game): Main Menu button vanished after returning from Freeplay. New returnedToMenu(): on sub-state close -> exists/alive/visible true, resetCallbacks(), idle anim, enabled, alpha fade-in again, health + placement forced. Health check also restores visible/alive and rebuilds the button if its FlxGraphic isDestroyed. Stock optionsButton alpha is followed only while canInteract == false (entering/leaving), never while the menu is interactive.
 ## 0.1.10

@@ -22,7 +22,7 @@ import funkin.util.ReflectUtil;
 import funkin.util.TouchUtil;
 
 /**
- * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.11)
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.12)
  *
  * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
  *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
@@ -102,6 +102,39 @@ class ReceptorFXMenu extends Module
 	var spriteBtn:Dynamic = null;
 	var spriteMode:Int = -1; // -1 not decided yet, 1 sprite button, 0 text button
 	var spriteFailures:Int = 0;
+	var MODULE_ID:String = "receptorfx.menu";
+	// PlayState sends a DESTROY event to EVERY module when a song ends (performCleanup -> ModuleHandler.callEvent),
+	// not only when mods are really reloaded. So onDestroy only marks a check; the next frame we ask ModuleHandler
+	// whether we are still the registered module. Still registered -> it was just a song ending, keep running.
+	var instanceToken:Float = -1;
+	var destroyPending:Bool = false;
+	var destroyInSong:Bool = false;
+
+	function getInstanceToken():Float
+	{
+		return instanceToken;
+	}
+
+	function stillRegistered():Bool
+	{
+		try
+		{
+			var m:Dynamic = ModuleHandler.getModule(MODULE_ID);
+			if (m == null) return false;
+			var t:Dynamic = m.scriptCall("getInstanceToken", []);
+			return t == instanceToken;
+		}
+		catch (e:Dynamic) {}
+		// Could not ask: a DESTROY that came while a song was ending is the PlayState one.
+		return destroyInSong;
+	}
+
+	function destroyLooksReal():Bool
+	{
+		destroyPending = false;
+		return !stillRegistered();
+	}
+
 	var subWasOpen:Bool = false; // a sub-state (Freeplay, a prompt...) was on top of the menu last tick
 	var buttonAge:Float = 0;
 	var frontCooldown:Float = 0;
@@ -119,6 +152,7 @@ class ReceptorFXMenu extends Module
 	public function new()
 	{
 		super("receptorfx.menu", 60);
+		instanceToken = Math.random() + 1;
 
 		updateHook = function() { onPostUpdate(); };
 		FlxG.signals.postUpdate.add(updateHook);
@@ -219,6 +253,7 @@ class ReceptorFXMenu extends Module
 	function tick(frameElapsed:Float):Void
 	{
 		if (destroyed) return;
+		if (destroyPending && destroyLooksReal()) { shutDown(); return; }
 
 		// Smoothed frame time -> "low-end" flag with hysteresis (below ~31 fps on average = on, above ~45 fps = off).
 		if (frameElapsed > 0 && frameElapsed < 0.25)
@@ -1565,7 +1600,7 @@ class ReceptorFXMenu extends Module
 		title.scrollFactor.set(0, 0);
 		addAnim(title, 0, -50, 0.0, 1);
 
-		var sub = makeText(safeL, 28 + title.height + 4, safeR - safeL, "Prototype v0.1.11 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		var sub = makeText(safeL, 28 + title.height + 4, safeR - safeL, "Prototype v0.1.12 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
 		addAnim(sub, 0, -30, 0.08, 1);
 
 		var rowY:Float = sub.y + sub.height + 22;
@@ -2397,6 +2432,14 @@ class ReceptorFXMenu extends Module
 	{
 		super.onDestroy(event);
 
+		// Don't switch off yet - see stillRegistered().
+		destroyPending = true;
+		try { destroyInSong = ReflectUtil.getClassNameOf(FlxG.state).indexOf("PlayState") >= 0; } catch (e0:Dynamic) { destroyInSong = false; }
+	}
+
+	/** Mods really reloaded / disabled: remove everything and unhook. */
+	function shutDown():Void
+	{
 		destroyed = true;
 		if (panel != null)
 		{
