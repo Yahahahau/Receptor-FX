@@ -1,4 +1,7 @@
 # Changelog
+## 0.1.9
+- FIX: boxes were invisible on V-Slice v0.9 Feature Preview because loaded pictures are GPU-only there (pixel data disposed, see Paths AssetPath.withPixelData); baking into a bitmap read nothing. Boxes are now FlxSpriteGroups of 9 frame-pieces of the sheet, scaled (no pixel reads). Alpha is set per piece (group alpha unused). Volume fill is re-laid-out, not re-baked.
+- Subtitle no longer wraps. Not run in the game.
 ## 0.1.8
 - Main Menu button position = Mobile Like PC's rule: left-edge column of the stock Options button, centred, 15 px above it; stacks above other mods' buttons in the same column; if the column is full it SHRINKS (x0.88 steps to ~40%) instead of moving right; invisible/huge sprites are no longer obstacles.
 - Button art replaced by the owner's "Button Motion" animation (idle 65 / hold 3 / confirm 28 frames), re-packed from 8410x6817 to 2400x2578 (287x287 frames) by tools/button_art/repack_motion.py. idle/hold now loop.

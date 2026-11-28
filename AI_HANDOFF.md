@@ -1,7 +1,7 @@
 # AI HANDOFF - Receptor FX (read this first)
 
 Context file so another AI (e.g. ChatGPT) or developer can continue this project without the original chat.
-Current version: **Prototype v0.1.8**. Last updated 2026-11-28.
+Current version: **Prototype v0.1.9**. Last updated 2026-11-28.
 
 ## 0. The user and how to work with them
 - The owner (GitHub: Yahahahau) writes **Thai**; reply in Thai, keep code/identifiers in English. Works mostly on a **phone** (mobile build of V-Slice), so UI must be touch-friendly.
@@ -70,7 +70,7 @@ Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IM
 
 ## 4d. v0.1.7 box skins, themes, drag scrolling, masked list (owner's Box ui)
 - Art: the owner drew 4 rounded boxes (`shared/images/receptorfx/boxui.png/.xml`, from "Box ui.zip", made with Hat Packer). Cells are 258x258 with the picture 256x256 at +1 px; Type-A (x0,y258) dark fill/white outline, Type-B (x0,y0) fill 211, Type-C (x258,y0) white fill/dark outline, Type-D (x516,y0) fill 219. Constants `BOX_X/BOX_Y/BOX_PAD/BOX_ART/BOX_CORNER(48)` in ReceptorFXMenu.hxc. **Keep all four**; the owner wants them for future UI.
-- Skins: `loadBoxArt` copies the four pictures into small BitmapDatas once per panel open; `bakeSkin` draws the 9 patches with `BitmapData.draw(art, matrix, null, null, clipRect, true)` into a `makeGraphic(w,h,0,true)` sprite (same pattern as FlxSpriteUtil.updateSpriteGraphic); `makeSkin` shares identical-size bakes (cache `skinKeys/skinGraphics`); `addSkin(role, ...)` registers it for the open animation and recolouring. Falls back to `makeBox` when the picture can't be read.
+- Skins (v0.1.9): **do not read pixels from loaded pictures.** V-Slice Preview disposes the pixel data after the GPU upload (`FunkinAssetCache` / `Assets.getBitmapData(..., !needsPixelData)`; only `Paths.image(k).withPixelData()` keeps it), which made v0.1.7's baked boxes (copyPixels/draw) come out empty - the owner's screenshot showed no boxes at all. Now `loadBoxFrames` builds one `FlxAtlasFrames` over the sheet's graphic with 4 styles x 9 pieces; `makeSkin` returns a `FlxSpriteGroup` of 9 sprites (`animation.frameIndex = style*9+i`), `layoutSkin` scales/places them (also used to resize the volume fill); `setObjAlpha` sets alpha per piece (the group's own alpha is never used; `animGroup[]` marks group elements); `addSkin(role, ...)` registers it for the open animation and recolouring (`group.color`). Falls back to `makeBox` and reports under 'Last error'.
 - Colour: `sprite.color` (multiply) from `roleColor(role, themeMain[themeIdx])`; `roleAlpha` gives the slightly see-through look; background = `panelbg_tint.png` (grey copy of panelbg) tinted with `mixColor(main, black, BG_DARK)`. Themes are `themeNames/themeMain`; the core only stores the index.
 - Masking: `listCam` = `FlxCamera(x,y,w,h,1)` with `scroll.set(x,y)`, added after `panelCam`; list objects (selection bar, labels) have `scrollFactor(1,1)` so world == screen coordinates. Hit boxes (`rowBoxes` etc.) are still plain geometry tested against `panelCam`.
 - Drag: `readPointer()` uses `TouchUtil.touch.getWorldPosition(panelCam, touchPt)` (FlxTouch on phones, FlxMouse on desktop; the game itself uses the same call). `updateDrag`: press on the list -> drag mode 1 (14 px dead zone, no jump, flick via `dragVel`), tap = release without moving -> row; press on the handle -> mode 2. `scrollGoal` replaces the old "always recentre on the cursor" (keys still recentre; taps only scroll as far as needed). Logic port + tests: `tools/showcase_harness/tests/drag_tests.py`.

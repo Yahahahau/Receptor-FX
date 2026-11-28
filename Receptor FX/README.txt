@@ -1,4 +1,4 @@
-RECEPTOR FX - Prototype v0.1.8 (experimental)
+RECEPTOR FX - Prototype v0.1.9 (experimental)
 =============================================
 Adds animations to your receptor arrows (the grey arrows you press) in Friday Night Funkin' V-Slice.
 
@@ -38,6 +38,15 @@ STYLES
                      (50 ms per lane, max ~5%), with smooth scale + slight opacity dip. Visual only.
   Styles 1-5 (OFF ... DIRECTIONAL POP) are unchanged from v0.1.3, same numbers, same saved ids 0-4.
 
+CHANGES IN 0.1.9  (FIX: the hand-drawn boxes were missing in v0.1.7 / v0.1.8)
+  - Cause (seen in a screenshot from V-Slice v0.9 Feature Preview): that engine throws away the pixel data of every
+    loaded picture after uploading it to the GPU, so the boxes could not be copied out of boxui.png and came out empty.
+    Only the text, the background and the preview arrows were visible.
+  - Now each box is made of 9 small sprites (a 9-slice cut with frames of the picture, scaled), so nothing has to be read
+    back from the picture. Same look, same roles, colours and drag scrolling as described under 0.1.7.
+  - The subtitle line no longer wraps onto a second line.
+  - If the pieces cannot be built, plain white tinted boxes are used and the reason is shown under "Last error".
+
 CHANGES IN 0.1.8  (Main Menu button: your own art, and it stays at the screen edge)
   - Position: now worked out exactly like Mobile Like PC's ARROWS button - in the column of the game's Options button, at
     the LEFT EDGE, centred on it, 15 px above it. Another mod's button already there (MLPC uses the very same spot) ->
@@ -53,8 +62,8 @@ CHANGES IN 0.1.8  (Main Menu button: your own art, and it stays at the screen ed
 
 CHANGES IN 0.1.7  (hand-drawn boxes, colour themes, finger-drag scrolling, masked list)
   - The settings panel is drawn with your four hand-drawn boxes (images/receptorfx/boxui.png + .xml, "Box ui").
-    Each box is cut as a 9-slice (corners stay as drawn, edges stretch) and baked ONCE when the panel opens, so nothing is
-    drawn per frame. All four stay described in ReceptorFXMenu.hxc (BOX_X / BOX_Y, roles R_CARD ... R_FILL):
+    Each box is cut as a 9-slice (corners stay as drawn, edges stretch). (v0.1.7 baked them into a bitmap; that does not
+    work on V-Slice Preview, see 0.1.9.) All four stay described in ReceptorFXMenu.hxc (BOX_X / BOX_Y, roles R_CARD ... R_FILL):
       Type-A dark fill + white outline  -> "selected" look (ring around the chosen colour)
       Type-B light grey fill            -> buttons
       Type-C white fill + dark outline  -> cards, selected row, scroll handle, volume fill, colour swatches

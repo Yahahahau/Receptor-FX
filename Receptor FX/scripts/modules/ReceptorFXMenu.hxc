@@ -2,11 +2,10 @@ import flixel.FlxCamera;
 import flixel.FlxG;
 import flixel.FlxSprite;
 import flixel.FlxSubState;
+import flixel.graphics.frames.FlxAtlasFrames;
+import flixel.group.FlxSpriteGroup;
 import flixel.math.FlxPoint;
-import openfl.display.BitmapData;
-import openfl.geom.Matrix;
-import openfl.geom.Point;
-import openfl.geom.Rectangle;
+import flixel.math.FlxRect;
 import flixel.text.FlxText;
 import flixel.text.FlxTextBorderStyle;
 import funkin.PlayerSettings;
@@ -23,7 +22,7 @@ import funkin.util.ReflectUtil;
 import funkin.util.TouchUtil;
 
 /**
- * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.8)
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.9)
  *
  * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
  *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
@@ -1042,7 +1041,9 @@ class ReceptorFXMenu extends Module
 	//   3 = Type-D  light grey fill (219), grey outline (116) -> scroll track
 	// Each box is a 256x256 picture inside a 258x258 cell (1 px transparent border). It is cut as a 9-slice:
 	// the four corners (BOX_CORNER px of the picture) are kept, the edges and the middle are stretched.
-	// Nothing is drawn per frame: every box is baked into a bitmap once, when the panel opens.
+	// A box is a FlxSpriteGroup of 9 pieces (frames cut out of the sheet, scaled). The pieces are NOT drawn into a
+	// bitmap: V-Slice Preview throws the pixel data of loaded pictures away after uploading them to the GPU, so
+	// nothing can be copied out of them (v0.1.7 did that and the boxes came out empty).
 	var BOX_X:Array<Int> = [0, 0, 258, 516];
 	var BOX_Y:Array<Int> = [258, 0, 0, 0];
 	var BOX_PAD:Int = 1;
@@ -1076,11 +1077,9 @@ class ReceptorFXMenu extends Module
 	var panelBgTinted:Bool = false;
 	var skinObjs:Array<FlxSprite> = [];
 	var skinRoles:Array<Int> = [];
-	var skinKeys:Array<String> = [];
-	var skinGraphics:Array<Dynamic> = [];
-	var boxArt:Array<Dynamic> = [];
-	var boxMatrix:Dynamic = null;
-	var boxRect:Dynamic = null;
+	var boxFrames:Dynamic = null; // 4 boxes x 9 pieces, as frames of the sheet's own (GPU) picture
+	var boxSheet:Dynamic = null; // keeps the sheet's picture alive while the panel is open
+	var animGroup:Array<Bool> = []; // per animated element: is it a box made of pieces?
 
 	// Masked list: its own camera whose viewport is the list area, so text can never draw outside it.
 	var listCam:Dynamic = null;
@@ -1136,7 +1135,8 @@ class ReceptorFXMenu extends Module
 		animLX.push(-99999.0);
 		animLY.push(-99999.0);
 		animLA.push(-1.0);
-		obj.alpha = 0;
+		animGroup.push(Std.isOfType(obj, FlxSpriteGroup));
+		setObjAlpha(obj, 0);
 		return animObjs.length - 1;
 	}
 
@@ -1179,10 +1179,10 @@ class ReceptorFXMenu extends Module
 		return img;
 	}
 
-	/** Cuts the four 256x256 boxes out of the sheet into small bitmaps of their own (done once per panel open). */
-	function loadBoxArt():Void
+	/** Frames for every piece of the four boxes: 4 styles x 9 pieces (row-major), index = style * 9 + row * 3 + column. */
+	function loadBoxFrames():Void
 	{
-		releaseBoxArt();
+		releaseBoxFrames();
 		var sheet:FlxSprite = tryLoadImage("receptorfx/boxui");
 		if (sheet == null)
 		{
@@ -1192,141 +1192,125 @@ class ReceptorFXMenu extends Module
 
 		try
 		{
-			var src:Dynamic = sheet.graphic.bitmap;
-			var out:Array<Dynamic> = [];
-			var rect:Dynamic = new Rectangle(0, 0, BOX_ART, BOX_ART);
-			var origin:Dynamic = new Point(0, 0);
-			for (i in 0...4)
-			{
-				var bmp:Dynamic = new BitmapData(BOX_ART, BOX_ART, true, 0x00000000);
-				rect.setTo(BOX_X[i] + BOX_PAD, BOX_Y[i] + BOX_PAD, BOX_ART, BOX_ART);
-				bmp.copyPixels(src, rect, origin);
-				out.push(bmp);
-			}
-			boxArt = out;
-			boxMatrix = new Matrix();
-			boxRect = new Rectangle(0, 0, 1, 1);
-		}
-		catch (e:Dynamic)
-		{
-			reportMenuError("Box picture could not be read: " + e);
-			releaseBoxArt();
-		}
-	}
-
-	function releaseBoxArt():Void
-	{
-		for (b in boxArt)
-		{
-			try { b.dispose(); } catch (e:Dynamic) {}
-		}
-		boxArt = [];
-		boxMatrix = null;
-		boxRect = null;
-	}
-
-	/** Draws one box (9-slice) into the sprite's own bitmap. Returns false when it can't. */
-	function bakeSkin(s:FlxSprite, style:Int, iw:Int, ih:Int, corner:Float):Bool
-	{
-		if (boxArt.length != 4 || boxMatrix == null || boxRect == null) return false;
-		try
-		{
-			s.makeGraphic(iw, ih, 0x00000000, true);
-
-			var dc:Int = Std.int(Math.round(corner));
-			var maxC:Int = Std.int(Math.floor(Math.min(iw, ih) / 2));
-			if (dc > maxC) dc = maxC;
-			if (dc < 2) dc = 2;
-
+			var frames:Dynamic = new FlxAtlasFrames(sheet.graphic);
 			var sc:Int = BOX_CORNER;
-			var sm:Int = BOX_ART - sc * 2;
-			var sizes:Array<Int> = [sc, sm, sc];
+			var sizes:Array<Int> = [sc, BOX_ART - sc * 2, sc];
 			var starts:Array<Int> = [0, sc, BOX_ART - sc];
-			var dxs:Array<Int> = [0, dc, iw - dc];
-			var dws:Array<Int> = [dc, iw - dc * 2, dc];
-			var dys:Array<Int> = [0, dc, ih - dc];
-			var dhs:Array<Int> = [dc, ih - dc * 2, dc];
-
-			var pix:Dynamic = s.pixels;
-			var art:Dynamic = boxArt[style];
-			for (r in 0...3)
+			for (st in 0...4)
 			{
-				for (q in 0...3)
+				for (r in 0...3)
 				{
-					if (dws[q] < 1 || dhs[r] < 1) continue;
-					var kx:Float = dws[q] / sizes[q];
-					var ky:Float = dhs[r] / sizes[r];
-					boxMatrix.identity();
-					boxMatrix.a = kx;
-					boxMatrix.d = ky;
-					boxMatrix.tx = dxs[q] - starts[q] * kx;
-					boxMatrix.ty = dys[r] - starts[r] * ky;
-					boxRect.setTo(dxs[q], dys[r], dws[q], dhs[r]);
-					pix.draw(art, boxMatrix, null, null, boxRect, true);
+					for (q in 0...3)
+					{
+						frames.addSpriteSheetFrame(new FlxRect(BOX_X[st] + BOX_PAD + starts[q], BOX_Y[st] + BOX_PAD + starts[r], sizes[q], sizes[r]));
+					}
 				}
 			}
-			s.dirty = true;
-			return true;
+			boxFrames = frames;
+			boxSheet = sheet;
 		}
 		catch (e:Dynamic)
 		{
-			reportMenuError("Box could not be drawn: " + e);
-			return false;
+			reportMenuError("Box picture could not be cut: " + e);
+			boxFrames = null;
+			boxSheet = sheet;
 		}
 	}
 
-	/** A hand-drawn box of the given size. Boxes with the same size/corner share one bitmap. Falls back to a plain box. */
-	function makeSkin(style:Int, x:Float, y:Float, w:Float, h:Float, corner:Float):FlxSprite
+	function releaseBoxFrames():Void
+	{
+		boxFrames = null;
+		if (boxSheet != null)
+		{
+			try { boxSheet.destroy(); } catch (e:Dynamic) {}
+			boxSheet = null;
+		}
+	}
+
+	/** Alpha of an animated element; a box made of pieces gets it on every piece (the group's own alpha is never used). */
+	function setObjAlpha(o:Dynamic, a:Float):Void
+	{
+		if (Std.isOfType(o, FlxSpriteGroup))
+		{
+			for (m in o.members)
+			{
+				if (m != null) m.alpha = a;
+			}
+		}
+		else o.alpha = a;
+	}
+
+	/** Places and scales the 9 pieces of a box so that it covers w x h from the group's position. */
+	function layoutSkin(g:Dynamic, w:Float, h:Float, corner:Float):Void
 	{
 		var iw:Int = Std.int(Math.round(w));
 		var ih:Int = Std.int(Math.round(h));
-		if (iw < 4) iw = 4;
-		if (ih < 4) ih = 4;
+		var dc:Int = Std.int(Math.round(corner));
+		var maxC:Int = Std.int(Math.floor(Math.min(iw, ih) / 2));
+		if (dc > maxC) dc = maxC;
+		if (dc < 1) dc = 1;
 
-		var s:FlxSprite = null;
-		if (boxArt.length == 4)
+		var sc:Int = BOX_CORNER;
+		var sizes:Array<Int> = [sc, BOX_ART - sc * 2, sc];
+		var dxs:Array<Int> = [0, dc, iw - dc];
+		var dws:Array<Int> = [dc, iw - dc * 2, dc];
+		var dys:Array<Int> = [0, dc, ih - dc];
+		var dhs:Array<Int> = [dc, ih - dc * 2, dc];
+
+		var gx:Float = g.x;
+		var gy:Float = g.y;
+		for (r in 0...3)
 		{
-			s = new FlxSprite(0, 0);
-			var key:String = style + "_" + iw + "x" + ih + "_" + Std.int(Math.round(corner));
-			var at:Int = skinKeys.indexOf(key);
-			var ok:Bool = false;
-			if (at >= 0)
+			for (q in 0...3)
 			{
-				try
-				{
-					s.loadGraphic(skinGraphics[at]);
-					ok = (s.frameWidth == iw);
-				}
-				catch (e:Dynamic)
-				{
-					ok = false;
-				}
+				var piece:Dynamic = g.members[r * 3 + q];
+				if (piece == null) continue;
+				var show:Bool = dws[q] > 0 && dhs[r] > 0;
+				piece.visible = show;
+				if (!show) continue;
+				piece.scale.set(dws[q] / sizes[q], dhs[r] / sizes[r]);
+				piece.updateHitbox();
+				piece.setPosition(gx + dxs[q], gy + dys[r]);
 			}
-			if (!ok)
-			{
-				ok = bakeSkin(s, style, iw, ih, corner);
-				if (ok)
-				{
-					skinKeys.push(key);
-					skinGraphics.push(s.graphic);
-				}
-			}
-			if (!ok) s = null;
 		}
+	}
 
-		if (s == null) return makeBox(x, y, w, h, 0xFFFFFFFF, 1);
-
-		s.antialiasing = true;
-		s.scrollFactor.set(0, 0);
-		s.setPosition(x, y);
-		s.alpha = 1;
-		return s;
+	/** A hand-drawn box of the given size (9 pieces). Falls back to a plain white box. */
+	function makeSkin(style:Int, x:Float, y:Float, w:Float, h:Float, corner:Float):Dynamic
+	{
+		if (boxFrames != null)
+		{
+			try
+			{
+				var g:Dynamic = new FlxSpriteGroup(0, 0);
+				for (i in 0...9)
+				{
+					var piece:FlxSprite = new FlxSprite(0, 0);
+					piece.frames = boxFrames;
+					piece.animation.frameIndex = style * 9 + i;
+					piece.antialiasing = true;
+					piece.active = false;
+					g.add(piece);
+				}
+				layoutSkin(g, w, h, corner);
+				g.setPosition(x, y);
+				g.active = false;
+				g.scrollFactor.set(0, 0);
+				return g;
+			}
+			catch (e:Dynamic)
+			{
+				reportMenuError("Box could not be built, using plain boxes: " + e);
+				boxFrames = null;
+			}
+		}
+		return makeBox(x, y, w, h, 0xFFFFFFFF, 1);
 	}
 
 	/** A themed box, registered for the open/close animation and for recolouring. Returns its animation index. */
 	function addSkin(role:Int, x:Float, y:Float, w:Float, h:Float, dx:Float, delay:Float):Int
 	{
-		var box:FlxSprite = makeSkin(roleStyle[role], x, y, w, h, roleCorner[role]);
+		var box:Dynamic = makeSkin(roleStyle[role], x, y, w, h, roleCorner[role]);
 		skinObjs.push(box);
 		skinRoles.push(role);
 		return addAnim(box, dx, 0, delay, roleAlpha[role]);
@@ -1383,7 +1367,7 @@ class ReceptorFXMenu extends Module
 		applyTheme();
 	}
 
-	/** Re-draws the volume bar's fill at its new width (only when the volume changes). */
+	/** Re-lays the volume bar's fill out at its new width (only when the volume changes). */
 	function setVolFill(vol:Float):Void
 	{
 		if (volFill == null) return;
@@ -1396,7 +1380,11 @@ class ReceptorFXMenu extends Module
 			return;
 		}
 		volFill.visible = true;
-		if (!bakeSkin(volFill, roleStyle[R_FILL], fw, 34, roleCorner[R_FILL]))
+		if (Std.isOfType(volFill, FlxSpriteGroup))
+		{
+			layoutSkin(volFill, fw, 34, roleCorner[R_FILL]);
+		}
+		else
 		{
 			volFill.scale.x = Math.max(0.001, volFillW * vol); // plain-box fallback
 			volFill.updateHitbox();
@@ -1484,12 +1472,11 @@ class ReceptorFXMenu extends Module
 		animLX = [];
 		animLY = [];
 		animLA = [];
+		animGroup = [];
 
 		// v0.1.7: boxes, theme, drag state.
 		skinObjs = [];
 		skinRoles = [];
-		skinKeys = [];
-		skinGraphics = [];
 		themeHits = [];
 		themeSwatchX = [];
 		themeRingIdx = -1;
@@ -1499,7 +1486,7 @@ class ReceptorFXMenu extends Module
 		dragMode = 0;
 		dragMoved = false;
 		lastFillW = -1;
-		loadBoxArt();
+		loadBoxFrames();
 		try { themeIdx = c.scriptCall("getTheme"); } catch (e:Dynamic) { themeIdx = 0; }
 		if (themeIdx == null || themeIdx < 0 || themeIdx >= themeNames.length) themeIdx = 0;
 		try { touchPt = FlxPoint.get(); } catch (e2:Dynamic) { touchPt = null; }
@@ -1529,7 +1516,7 @@ class ReceptorFXMenu extends Module
 		title.scrollFactor.set(0, 0);
 		addAnim(title, 0, -50, 0.0, 1);
 
-		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.8 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		var sub = makeText(safeL, 28 + title.height + 4, safeR - safeL, "Prototype v0.1.9 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
 		addAnim(sub, 0, -30, 0.08, 1);
 
 		var rowY:Float = sub.y + sub.height + 22;
@@ -1738,7 +1725,7 @@ class ReceptorFXMenu extends Module
 		themeRingIdx = addSkin(R_RING, themeSwatchX[themeIdx] - 6, themeY - 6, swW + 12, swH + 12, 40, 0.4);
 		for (i in 0...nThemes)
 		{
-			var sw:FlxSprite = makeSkin(roleStyle[R_SWATCH], themeSwatchX[i], themeY, swW, swH, roleCorner[R_SWATCH]);
+			var sw:Dynamic = makeSkin(roleStyle[R_SWATCH], themeSwatchX[i], themeY, swW, swH, roleCorner[R_SWATCH]);
 			sw.color = themeMain[i];
 			addAnim(sw, 40, 0, 0.4 + i * 0.03, roleAlpha[R_SWATCH]);
 			themeHits.push(makeBox(rightX + labelW + i * slotW, themeY - 8, slotW, swH + 16, 0xFFFFFFFF, 0));
@@ -1807,7 +1794,8 @@ class ReceptorFXMenu extends Module
 
 			var o:Dynamic = animObjs[i];
 			o.setPosition(px, py);
-			o.alpha = pa;
+			if (animGroup[i]) setObjAlpha(o, pa);
+			else o.alpha = pa;
 		}
 
 		// Once fully open the background and preview fade are final: write them one last time, then skip.
@@ -2266,8 +2254,7 @@ class ReceptorFXMenu extends Module
 		rowEdge = [];
 		skinObjs = [];
 		skinRoles = [];
-		skinKeys = [];
-		skinGraphics = [];
+		animGroup = [];
 		themeHits = [];
 		themeSwatchX = [];
 		themeRingIdx = -1;
@@ -2334,7 +2321,7 @@ class ReceptorFXMenu extends Module
 		listCam = null;
 		listMasked = false;
 		addToList = false;
-		releaseBoxArt();
+		releaseBoxFrames();
 		if (touchPt != null)
 		{
 			try { touchPt.put(); } catch (e:Dynamic) {}
