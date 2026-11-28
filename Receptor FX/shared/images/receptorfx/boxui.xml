@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TextureAtlas imagePath="boxui.png">
+	<!-- Created using Hat Packer -->
+	<!-- Based on FNF-Spritesheet-XML-generator-Web by UncertainProd (MIT) -->
+	<SubTexture name="Type-A0000" x="0" y="258" width="258" height="258" frameX="1" frameY="1" frameWidth="256" frameHeight="256"/>
+	<SubTexture name="Type-B0000" x="0" y="0" width="258" height="258" frameX="1" frameY="1" frameWidth="256" frameHeight="256"/>
+	<SubTexture name="Type-C0000" x="258" y="0" width="258" height="258" frameX="1" frameY="1" frameWidth="256" frameHeight="256"/>
+	<SubTexture name="Type-D0000" x="516" y="0" width="258" height="258" frameX="1" frameY="1" frameWidth="256" frameHeight="256"/>
+</TextureAtlas>

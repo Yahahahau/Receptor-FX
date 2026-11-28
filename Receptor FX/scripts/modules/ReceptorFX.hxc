@@ -9,7 +9,7 @@ import funkin.util.ReflectUtil;
 import haxe.Timer;
 
 /**
- * RECEPTOR FX — core (Prototype v0.1.6)
+ * RECEPTOR FX — core (Prototype v0.1.7)
  *
  * Animates the player's receptor arrows when you press them.
  * Purely visual: it only nudges the receptor sprites' x / y / scale after the game has finished its update,
@@ -80,6 +80,9 @@ class ReceptorFXCore extends Module
 	// Press sound (v0.1.4). Off by default so existing players hear nothing new until they ask for it.
 	var soundEnabled:Bool = false;
 	var soundVolume:Float = 0.5;
+	// v0.1.7: colour theme of the settings panel (0..THEME_COUNT-1). Only stored here; the colours live in the menu module.
+	var theme:Int = 0;
+	var THEME_COUNT:Int = 6;
 	var pressSound:Dynamic = null;
 	var soundLoadFailures:Int = 0;
 	var lastSoundAt:Float = -10;
@@ -227,6 +230,12 @@ class ReceptorFXCore extends Module
 					var vol:Float = data.soundVolume;
 					if (vol >= 0 && vol <= 1) soundVolume = vol;
 				}
+				// v0.1.7: older saves have no "theme"; they keep the default (0).
+				if (data.theme != null)
+				{
+					var th:Int = Std.int(data.theme);
+					if (th >= 0 && th < THEME_COUNT) theme = th;
+				}
 			}
 		}
 		catch (e:Dynamic)
@@ -248,6 +257,26 @@ class ReceptorFXCore extends Module
 	public function getSoundVolume():Float
 	{
 		return soundVolume;
+	}
+
+	public function getTheme():Int
+	{
+		return theme;
+	}
+
+	public function getThemeCount():Int
+	{
+		return THEME_COUNT;
+	}
+
+	/** Panel colour theme. Pass save = true to write it to the save file. */
+	public function setTheme(newTheme:Int, save:Bool):Void
+	{
+		if (newTheme < 0 || newTheme >= THEME_COUNT) return;
+		theme = newTheme;
+		settingsLoaded = true;
+
+		if (save) saveSettings();
 	}
 
 	/** Changes the style immediately (works mid-song). Pass save = true to write it to the save file. */
@@ -276,7 +305,7 @@ class ReceptorFXCore extends Module
 	{
 		try
 		{
-			Save.instance.setModOptions(SAVE_ID, {style: style, soundEnabled: soundEnabled, soundVolume: soundVolume});
+			Save.instance.setModOptions(SAVE_ID, {style: style, soundEnabled: soundEnabled, soundVolume: soundVolume, theme: theme});
 		}
 		catch (e:Dynamic)
 		{

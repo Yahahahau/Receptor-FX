@@ -2,6 +2,11 @@ import flixel.FlxCamera;
 import flixel.FlxG;
 import flixel.FlxSprite;
 import flixel.FlxSubState;
+import flixel.math.FlxPoint;
+import openfl.display.BitmapData;
+import openfl.geom.Matrix;
+import openfl.geom.Point;
+import openfl.geom.Rectangle;
 import flixel.text.FlxText;
 import flixel.text.FlxTextBorderStyle;
 import funkin.PlayerSettings;
@@ -18,7 +23,7 @@ import funkin.util.ReflectUtil;
 import funkin.util.TouchUtil;
 
 /**
- * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.6)
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.7)
  *
  * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
  *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
@@ -991,9 +996,94 @@ class ReceptorFXMenu extends Module
 	var lastSoundLabel:String = "";
 	var lastVolLabel:String = "";
 
+	// =========================
+	// v0.1.7: BOX SKINS (hand-drawn 9-slice boxes), COLOUR THEMES, MASKED LIST, FINGER DRAG
+	// =========================
+
+	// The four boxes of images/receptorfx/boxui.png (drawn by the user). ALL FOUR stay described here so later
+	// screens can use them. Index -> look (the sprite is tinted by multiplying, so a WHITE fill gives the exact colour):
+	//   0 = Type-A  dark grey fill (134), WHITE outline      -> "selected / glowing" look (theme ring)
+	//   1 = Type-B  light grey fill (211), grey outline (142) -> buttons
+	//   2 = Type-C  WHITE fill, dark outline (75)             -> cards, selection bar, thumb, fill, swatches
+	//   3 = Type-D  light grey fill (219), grey outline (116) -> scroll track
+	// Each box is a 256x256 picture inside a 258x258 cell (1 px transparent border). It is cut as a 9-slice:
+	// the four corners (BOX_CORNER px of the picture) are kept, the edges and the middle are stretched.
+	// Nothing is drawn per frame: every box is baked into a bitmap once, when the panel opens.
+	var BOX_X:Array<Int> = [0, 0, 258, 516];
+	var BOX_Y:Array<Int> = [258, 0, 0, 0];
+	var BOX_PAD:Int = 1;
+	var BOX_ART:Int = 256;
+	var BOX_CORNER:Int = 48;
+
+	// Roles: which box, how round the corner is (px on screen) and how see-through it is.
+	var R_CARD:Int = 0;
+	var R_BAR:Int = 1;
+	var R_BTN:Int = 2;
+	var R_BTN_ON:Int = 3;
+	var R_TRACK:Int = 4;
+	var R_THUMB:Int = 5;
+	var R_SWATCH:Int = 6;
+	var R_RING:Int = 7;
+	var R_FILL:Int = 8;
+	var roleStyle:Array<Int> = [2, 2, 1, 2, 3, 2, 2, 0, 2];
+	var roleCorner:Array<Float> = [26, 20, 16, 16, 6, 6, 12, 14, 14];
+	var roleAlpha:Array<Float> = [0.80, 0.94, 0.92, 0.95, 0.80, 0.95, 1.0, 1.0, 0.95];
+
+	// Colour themes (bright, game-like). The panel colours are all worked out from the main colour.
+	var themeNames:Array<String> = ["ORANGE", "PINK", "CYAN", "GREEN", "PURPLE", "RED"];
+	var themeMain:Array<Int> = [0xFFFFA43A, 0xFFFF6FA8, 0xFF3FD7FF, 0xFF7BE35A, 0xFFB07CFF, 0xFFFF5A5A];
+	var BG_DARK:Float = 0.30;
+	var themeIdx:Int = 0;
+	var themeHits:Array<FlxSprite> = [];
+	var themeRingIdx:Int = -1;
+	var themeSwatchX:Array<Float> = [];
+	var themeSwatchY:Float = 0;
+	var themeSwatchW:Float = 54;
+	var panelBgTinted:Bool = false;
+	var skinObjs:Array<FlxSprite> = [];
+	var skinRoles:Array<Int> = [];
+	var skinKeys:Array<String> = [];
+	var skinGraphics:Array<Dynamic> = [];
+	var boxArt:Array<Dynamic> = [];
+	var boxMatrix:Dynamic = null;
+	var boxRect:Dynamic = null;
+
+	// Masked list: its own camera whose viewport is the list area, so text can never draw outside it.
+	var listCam:Dynamic = null;
+	var listMasked:Bool = false;
+	var addToList:Bool = false;
+	var listVX:Float = 0;
+	var listVY:Float = 0;
+	var listVW:Float = 0;
+	var listVH:Float = 0;
+
+	// Finger / mouse dragging (list and scroll thumb). Tap = press + release without moving; drag scrolls.
+	var DRAG_THRESHOLD:Float = 14;
+	var scrollGoal:Float = 0;
+	var dragMode:Int = 0; // 0 none, 1 list, 2 thumb
+	var dragStartY:Float = 0;
+	var dragStartScroll:Float = 0;
+	var dragMoved:Bool = false;
+	var dragRow:Int = -1;
+	var dragVel:Float = 0;
+	var dragLastScroll:Float = 0;
+	var dragGrab:Float = 0;
+	var touchPt:Dynamic = null;
+	var ptX:Float = 0;
+	var ptY:Float = 0;
+	var trackX:Float = 0;
+	var trackW:Float = 12;
+	var thumbH:Float = 30;
+	var lastFillW:Int = -1;
+
 	function addP(obj:Dynamic):Dynamic
 	{
-		obj.cameras = [panelCam];
+		if (addToList && listCam != null)
+		{
+			obj.cameras = [listCam];
+			obj.scrollFactor.set(1, 1); // listCam scrolls to its own corner, so world coordinates == screen coordinates
+		}
+		else obj.cameras = [panelCam];
 		panel.add(obj);
 		return obj;
 	}
@@ -1016,41 +1106,277 @@ class ReceptorFXMenu extends Module
 		return animObjs.length - 1;
 	}
 
-	/** A soft card: a faint light border around a dark translucent fill. */
+	/** A card: one hand-drawn box in the theme colour (a little see-through). */
 	function addCard(x:Float, y:Float, w:Float, h:Float, dx:Float, delay:Float):Void
 	{
-		addAnim(makeBox(x - 3, y - 3, w + 6, h + 6, 0xFFFFFFFF, 1), dx, 0, delay, 0.35);
-		addAnim(makeBox(x, y, w, h, 0xFF2B1400, 1), dx, 0, delay, 0.62);
+		addSkin(R_CARD, x - 3, y - 3, w + 6, h + 6, dx, delay);
+	}
+
+	// ---------- v0.1.7 helpers: image loading, 9-slice skins, themes ----------
+
+	/** A sprite with the picture `key`, from the mod's images folder or from shared/images. null when it isn't found. */
+	function tryLoadImage(key:String):FlxSprite
+	{
+		var img:FlxSprite = null;
+		try
+		{
+			img = new FlxSprite(0, 0);
+			img.loadGraphic(Paths.image(key));
+			if (img.graphic == null || img.frameWidth <= 2) img = null;
+		}
+		catch (e:Dynamic)
+		{
+			img = null;
+		}
+
+		if (img == null)
+		{
+			try
+			{
+				img = new FlxSprite(0, 0);
+				img.loadGraphic(Paths.image(key, "shared"));
+				if (img.graphic == null || img.frameWidth <= 2) img = null;
+			}
+			catch (e2:Dynamic)
+			{
+				img = null;
+			}
+		}
+		return img;
+	}
+
+	/** Cuts the four 256x256 boxes out of the sheet into small bitmaps of their own (done once per panel open). */
+	function loadBoxArt():Void
+	{
+		releaseBoxArt();
+		var sheet:FlxSprite = tryLoadImage("receptorfx/boxui");
+		if (sheet == null)
+		{
+			reportMenuError("Box picture not found (shared/images/receptorfx/boxui.png); using plain boxes.");
+			return;
+		}
+
+		try
+		{
+			var src:Dynamic = sheet.graphic.bitmap;
+			var out:Array<Dynamic> = [];
+			var rect:Dynamic = new Rectangle(0, 0, BOX_ART, BOX_ART);
+			var origin:Dynamic = new Point(0, 0);
+			for (i in 0...4)
+			{
+				var bmp:Dynamic = new BitmapData(BOX_ART, BOX_ART, true, 0x00000000);
+				rect.setTo(BOX_X[i] + BOX_PAD, BOX_Y[i] + BOX_PAD, BOX_ART, BOX_ART);
+				bmp.copyPixels(src, rect, origin);
+				out.push(bmp);
+			}
+			boxArt = out;
+			boxMatrix = new Matrix();
+			boxRect = new Rectangle(0, 0, 1, 1);
+		}
+		catch (e:Dynamic)
+		{
+			reportMenuError("Box picture could not be read: " + e);
+			releaseBoxArt();
+		}
+	}
+
+	function releaseBoxArt():Void
+	{
+		for (b in boxArt)
+		{
+			try { b.dispose(); } catch (e:Dynamic) {}
+		}
+		boxArt = [];
+		boxMatrix = null;
+		boxRect = null;
+	}
+
+	/** Draws one box (9-slice) into the sprite's own bitmap. Returns false when it can't. */
+	function bakeSkin(s:FlxSprite, style:Int, iw:Int, ih:Int, corner:Float):Bool
+	{
+		if (boxArt.length != 4 || boxMatrix == null || boxRect == null) return false;
+		try
+		{
+			s.makeGraphic(iw, ih, 0x00000000, true);
+
+			var dc:Int = Std.int(Math.round(corner));
+			var maxC:Int = Std.int(Math.floor(Math.min(iw, ih) / 2));
+			if (dc > maxC) dc = maxC;
+			if (dc < 2) dc = 2;
+
+			var sc:Int = BOX_CORNER;
+			var sm:Int = BOX_ART - sc * 2;
+			var sizes:Array<Int> = [sc, sm, sc];
+			var starts:Array<Int> = [0, sc, BOX_ART - sc];
+			var dxs:Array<Int> = [0, dc, iw - dc];
+			var dws:Array<Int> = [dc, iw - dc * 2, dc];
+			var dys:Array<Int> = [0, dc, ih - dc];
+			var dhs:Array<Int> = [dc, ih - dc * 2, dc];
+
+			var pix:Dynamic = s.pixels;
+			var art:Dynamic = boxArt[style];
+			for (r in 0...3)
+			{
+				for (q in 0...3)
+				{
+					if (dws[q] < 1 || dhs[r] < 1) continue;
+					var kx:Float = dws[q] / sizes[q];
+					var ky:Float = dhs[r] / sizes[r];
+					boxMatrix.identity();
+					boxMatrix.a = kx;
+					boxMatrix.d = ky;
+					boxMatrix.tx = dxs[q] - starts[q] * kx;
+					boxMatrix.ty = dys[r] - starts[r] * ky;
+					boxRect.setTo(dxs[q], dys[r], dws[q], dhs[r]);
+					pix.draw(art, boxMatrix, null, null, boxRect, true);
+				}
+			}
+			s.dirty = true;
+			return true;
+		}
+		catch (e:Dynamic)
+		{
+			reportMenuError("Box could not be drawn: " + e);
+			return false;
+		}
+	}
+
+	/** A hand-drawn box of the given size. Boxes with the same size/corner share one bitmap. Falls back to a plain box. */
+	function makeSkin(style:Int, x:Float, y:Float, w:Float, h:Float, corner:Float):FlxSprite
+	{
+		var iw:Int = Std.int(Math.round(w));
+		var ih:Int = Std.int(Math.round(h));
+		if (iw < 4) iw = 4;
+		if (ih < 4) ih = 4;
+
+		var s:FlxSprite = null;
+		if (boxArt.length == 4)
+		{
+			s = new FlxSprite(0, 0);
+			var key:String = style + "_" + iw + "x" + ih + "_" + Std.int(Math.round(corner));
+			var at:Int = skinKeys.indexOf(key);
+			var ok:Bool = false;
+			if (at >= 0)
+			{
+				try
+				{
+					s.loadGraphic(skinGraphics[at]);
+					ok = (s.frameWidth == iw);
+				}
+				catch (e:Dynamic)
+				{
+					ok = false;
+				}
+			}
+			if (!ok)
+			{
+				ok = bakeSkin(s, style, iw, ih, corner);
+				if (ok)
+				{
+					skinKeys.push(key);
+					skinGraphics.push(s.graphic);
+				}
+			}
+			if (!ok) s = null;
+		}
+
+		if (s == null) return makeBox(x, y, w, h, 0xFFFFFFFF, 1);
+
+		s.antialiasing = true;
+		s.scrollFactor.set(0, 0);
+		s.setPosition(x, y);
+		s.alpha = 1;
+		return s;
+	}
+
+	/** A themed box, registered for the open/close animation and for recolouring. Returns its animation index. */
+	function addSkin(role:Int, x:Float, y:Float, w:Float, h:Float, dx:Float, delay:Float):Int
+	{
+		var box:FlxSprite = makeSkin(roleStyle[role], x, y, w, h, roleCorner[role]);
+		skinObjs.push(box);
+		skinRoles.push(role);
+		return addAnim(box, dx, 0, delay, roleAlpha[role]);
+	}
+
+	function mixColor(a:Int, b:Int, t:Float):Int
+	{
+		var ar:Int = (a >> 16) & 0xFF;
+		var ag:Int = (a >> 8) & 0xFF;
+		var ab:Int = a & 0xFF;
+		var br:Int = (b >> 16) & 0xFF;
+		var bg:Int = (b >> 8) & 0xFF;
+		var bb:Int = b & 0xFF;
+		var r:Int = Std.int(Math.round(ar + (br - ar) * t));
+		var g:Int = Std.int(Math.round(ag + (bg - ag) * t));
+		var bl:Int = Std.int(Math.round(ab + (bb - ab) * t));
+		return (0xFF << 24) | (r << 16) | (g << 8) | bl;
+	}
+
+	function roleColor(role:Int, m:Int):Int
+	{
+		if (role == R_CARD) return m; // the theme colour itself
+		if (role == R_BAR) return mixColor(m, 0xFFFFFFFF, 0.55); // selected row: lighter
+		if (role == R_BTN) return mixColor(m, 0xFF000000, 0.30); // buttons: darker
+		if (role == R_BTN_ON) return mixColor(m, 0xFFFFFFFF, 0.50);
+		if (role == R_TRACK) return mixColor(m, 0xFF000000, 0.50);
+		if (role == R_THUMB) return mixColor(m, 0xFFFFFFFF, 0.70);
+		if (role == R_FILL) return mixColor(m, 0xFFFFFFFF, 0.45);
+		return 0xFFFFFFFF;
+	}
+
+	/** Paints every themed sprite from the current theme (only when the theme changes, never per frame). */
+	function applyTheme():Void
+	{
+		var m:Int = themeMain[themeIdx];
+		for (i in 0...skinObjs.length) skinObjs[i].color = roleColor(skinRoles[i], m);
+		if (panelBg != null && panelBgTinted) panelBg.color = mixColor(m, 0xFF000000, BG_DARK);
+
+		if (themeRingIdx >= 0 && themeIdx < themeSwatchX.length)
+		{
+			animBX[themeRingIdx] = themeSwatchX[themeIdx] - 6;
+			animLX[themeRingIdx] = -99999.0; // forces applyPanelAnim to move it
+		}
+	}
+
+	function chooseTheme(idx:Int):Void
+	{
+		var n:Int = themeNames.length;
+		if (idx < 0) idx = n - 1;
+		if (idx >= n) idx = 0;
+		themeIdx = idx;
+		var c = core();
+		if (c != null) c.scriptCall("setTheme", [themeIdx, false]); // saved when the panel closes
+		applyTheme();
+	}
+
+	/** Re-draws the volume bar's fill at its new width (only when the volume changes). */
+	function setVolFill(vol:Float):Void
+	{
+		if (volFill == null) return;
+		var fw:Int = Std.int(Math.round(volFillW * vol));
+		if (fw == lastFillW) return;
+		lastFillW = fw;
+		if (fw < 8)
+		{
+			volFill.visible = false;
+			return;
+		}
+		volFill.visible = true;
+		if (!bakeSkin(volFill, roleStyle[R_FILL], fw, 34, roleCorner[R_FILL]))
+		{
+			volFill.scale.x = Math.max(0.001, volFillW * vol); // plain-box fallback
+			volFill.updateHitbox();
+		}
 	}
 
 	/** The panel background picture, scaled to cover the screen. Falls back to a plain colour. */
 	function makePanelBackground():FlxSprite
 	{
-		var bg:FlxSprite = null;
-		try
-		{
-			bg = new FlxSprite(0, 0);
-			bg.loadGraphic(Paths.image("receptorfx/panelbg"));
-			if (bg.graphic == null || bg.frameWidth <= 2) bg = null;
-		}
-		catch (e:Dynamic)
-		{
-			bg = null;
-		}
-
-		if (bg == null)
-		{
-			try
-			{
-				bg = new FlxSprite(0, 0);
-				bg.loadGraphic(Paths.image("receptorfx/panelbg", "shared"));
-				if (bg.graphic == null || bg.frameWidth <= 2) bg = null;
-			}
-			catch (e2:Dynamic)
-			{
-				bg = null;
-			}
-		}
+		// v0.1.7: a grey version of the picture is tinted with the theme colour (like the game's own menu backgrounds).
+		panelBgTinted = false;
+		var bg:FlxSprite = tryLoadImage("receptorfx/panelbg_tint");
+		if (bg != null) panelBgTinted = true;
+		else bg = tryLoadImage("receptorfx/panelbg");
 
 		if (bg == null)
 		{
@@ -1125,6 +1451,25 @@ class ReceptorFXMenu extends Module
 		animLY = [];
 		animLA = [];
 
+		// v0.1.7: boxes, theme, drag state.
+		skinObjs = [];
+		skinRoles = [];
+		skinKeys = [];
+		skinGraphics = [];
+		themeHits = [];
+		themeSwatchX = [];
+		themeRingIdx = -1;
+		listCam = null;
+		listMasked = false;
+		addToList = false;
+		dragMode = 0;
+		dragMoved = false;
+		lastFillW = -1;
+		loadBoxArt();
+		try { themeIdx = c.scriptCall("getTheme"); } catch (e:Dynamic) { themeIdx = 0; }
+		if (themeIdx == null || themeIdx < 0 || themeIdx >= themeNames.length) themeIdx = 0;
+		try { touchPt = FlxPoint.get(); } catch (e2:Dynamic) { touchPt = null; }
+
 		styleOnOpen = c.scriptCall("getStyle");
 		cursor = styleOnOpen;
 
@@ -1150,7 +1495,7 @@ class ReceptorFXMenu extends Module
 		title.scrollFactor.set(0, 0);
 		addAnim(title, 0, -50, 0.0, 1);
 
-		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.6 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.7 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
 		addAnim(sub, 0, -30, 0.08, 1);
 
 		var rowY:Float = sub.y + sub.height + 22;
@@ -1173,7 +1518,7 @@ class ReceptorFXMenu extends Module
 		var cardH:Float = visRows * rowH + 28 + descReserve;
 
 		// Left card (rows + description) and right cards (preview, sound).
-		addCard(cardX, cardY, leftW + 36, cardH, -90, 0.05);
+		addCard(cardX, cardY, leftW + 44, cardH, -90, 0.05);
 		var previewCardH:Float = 246;
 		addCard(rightX - 18, cardY, rightW + 36, previewCardH, 90, 0.1);
 
@@ -1181,9 +1526,33 @@ class ReceptorFXMenu extends Module
 		rowYs = [];
 		rowEdge = [];
 		scrollPos = clampScroll(cursor - (visRows - 1) / 2, maxScroll);
+		scrollGoal = scrollPos;
 		barPos = cursor;
 		barY = listRowY + (barPos - scrollPos) * rowH - 4;
-		barIdx = addAnim(makeBox(safeL - 10, barY, barW, rowH - 8, 0xFFFF9A2E, 1), -90, 0, 0.12, 0.92);
+
+		// The list is drawn by a camera whose viewport is exactly the list area: whatever lies outside it
+		// (half-scrolled rows, the slide-in start) is cut off, so text never leaks out of the card.
+		listVX = Math.round(safeL - 12);
+		listVY = Math.round(listRowY - 6);
+		listVW = Math.round(barW + 14);
+		listVH = Math.round(visRows * rowH - 2);
+		try
+		{
+			listCam = new FlxCamera(Std.int(listVX), Std.int(listVY), Std.int(listVW), Std.int(listVH), 1);
+			listCam.bgColor = 0x00000000;
+			listCam.scroll.set(listVX, listVY);
+			FlxG.cameras.add(listCam, false);
+			listMasked = true;
+		}
+		catch (e:Dynamic)
+		{
+			listCam = null;
+			listMasked = false;
+			reportMenuError("List mask camera unavailable: " + e);
+		}
+		addToList = listMasked;
+
+		barIdx = addSkin(R_BAR, safeL - 10, barY, barW, rowH - 8, -90, 0.12);
 
 		// Style rows: touch areas (invisible) + labels.
 		rowBoxes = [];
@@ -1201,8 +1570,9 @@ class ReceptorFXMenu extends Module
 			var a:Int = addAnim(label, -90, 0, 0.14 + Math.min(i, visRows) * 0.05, 1);
 			rowTexts.push(label);
 			rowAnimIdx.push(a);
-			rowCur.push(i == cursor ? 1.0 : 0.6);
+			rowCur.push(i == cursor ? 1.0 : 0.72);
 		}
+		addToList = false;
 
 		// Scroll bar (only when the list is longer than the card).
 		thumbIdx = -1;
@@ -1210,11 +1580,13 @@ class ReceptorFXMenu extends Module
 		trackDownBox = null;
 		if (scrolling)
 		{
-			var trackX:Float = safeL + leftW + 8;
+			trackX = safeL + leftW + 6;
+			trackW = 12;
 			trackY = cardY + 14;
 			trackH = visRows * rowH - 14;
-			addAnim(makeBox(trackX, trackY, 5, trackH, 0xFFFFFFFF, 1), 0, 0, 0.3, 0.18);
-			thumbIdx = addAnim(makeBox(trackX, trackY, 5, 30, 0xFFFF9A2E, 1), 0, 0, 0.3, 0.95);
+			addSkin(R_TRACK, trackX, trackY, trackW, trackH, 0, 0.3);
+			thumbH = Math.max(34, trackH * visRows / styleNames.length);
+			thumbIdx = addSkin(R_THUMB, trackX, trackY, trackW, thumbH, 0, 0.3);
 			trackUpBox = makeBox(trackX - 14, trackY, 34, trackH / 2, 0xFFFFFFFF, 0);
 			trackDownBox = makeBox(trackX - 14, trackY + trackH / 2, 34, trackH / 2, 0xFFFFFFFF, 0);
 		}
@@ -1281,8 +1653,8 @@ class ReceptorFXMenu extends Module
 		var smallW:Float = 44;
 
 		// ON/OFF toggle.
-		addAnim(makeBox(rightX, y1, rightW, btnH, 0xFF4A2600, 1), 40, 0, 0.26, 0.95);
-		soundOnIdx = addAnim(makeBox(rightX, y1, rightW, btnH, 0xFFFF9A2E, 1), 40, 0, 0.26, 0.95);
+		addSkin(R_BTN, rightX, y1, rightW, btnH, 40, 0.26);
+		soundOnIdx = addSkin(R_BTN_ON, rightX, y1, rightW, btnH, 40, 0.26);
 		soundToggleText = makeText(rightX, y1 + 5, rightW, "", 20, 0xFFFFFFFF, 1.5);
 		soundToggleText.alignment = "center";
 		addAnim(soundToggleText, 40, 0, 0.28, 1);
@@ -1290,25 +1662,25 @@ class ReceptorFXMenu extends Module
 
 		// Volume: [ - ]  [ bar ]  [ + ]
 		volFillW = rightW - smallW * 2 - 16;
-		addAnim(makeBox(rightX, y2, smallW, btnH, 0xFF4A2600, 1), 40, 0, 0.3, 0.95);
+		addSkin(R_BTN, rightX, y2, smallW, btnH, 40, 0.3);
 		var minusText = makeText(rightX, y2 + 2, smallW, "-", 28, 0xFFFFFFFF, 1.5);
 		minusText.alignment = "center";
 		addAnim(minusText, 40, 0, 0.32, 1);
 		volMinusBox = makeBox(rightX, y2, smallW, btnH, 0xFFFFFFFF, 0);
-		addAnim(makeBox(rightX + smallW + 8, y2, volFillW, btnH, 0xFF4A2600, 1), 40, 0, 0.3, 0.95);
-		volFill = makeBox(rightX + smallW + 8, y2, volFillW * 0.5, btnH, 0xFFFF9A2E, 1);
-		addAnim(volFill, 40, 0, 0.3, 0.95);
+		addSkin(R_BTN, rightX + smallW + 8, y2, volFillW, btnH, 40, 0.3);
+		var fillIdx:Int = addSkin(R_FILL, rightX + smallW + 8, y2, Math.max(24, volFillW * 0.5), btnH, 40, 0.3);
+		volFill = animObjs[fillIdx];
 		volText = makeText(rightX + smallW + 8, y2 + 5, volFillW, "", 20, 0xFFFFFFFF, 1.5);
 		volText.alignment = "center";
 		addAnim(volText, 40, 0, 0.32, 1);
-		addAnim(makeBox(rightX + rightW - smallW, y2, smallW, btnH, 0xFF4A2600, 1), 40, 0, 0.3, 0.95);
+		addSkin(R_BTN, rightX + rightW - smallW, y2, smallW, btnH, 40, 0.3);
 		var plusText = makeText(rightX + rightW - smallW, y2 + 2, smallW, "+", 28, 0xFFFFFFFF, 1.5);
 		plusText.alignment = "center";
 		addAnim(plusText, 40, 0, 0.32, 1);
 		volPlusBox = makeBox(rightX + rightW - smallW, y2, smallW, btnH, 0xFFFFFFFF, 0);
 
 		// Preview button.
-		addAnim(makeBox(rightX, y3, rightW, btnH, 0xFF4A2600, 1), 40, 0, 0.34, 0.95);
+		addSkin(R_BTN, rightX, y3, rightW, btnH, 40, 0.34);
 		var testText = makeText(rightX, y3 + 5, rightW, "PREVIEW SOUND  (P)", 20, 0xFFFFFFFF, 1.5);
 		testText.alignment = "center";
 		addAnim(testText, 40, 0, 0.36, 1);
@@ -1317,13 +1689,34 @@ class ReceptorFXMenu extends Module
 		lastVolLabel = "";
 		soundOnFade = c.scriptCall("getSoundEnabled") ? 1.0 : 0.0;
 
+		// Colour themes (v0.1.7): a label and one swatch per theme; the selected one gets a white ring.
+		var themeY:Float = soundY + soundH + 14;
+		var swW:Float = 54;
+		var swH:Float = 30;
+		var labelW:Float = 100;
+		var nThemes:Int = themeNames.length;
+		var slotW:Float = (rightW - labelW) / nThemes;
+		themeSwatchY = themeY;
+		themeSwatchW = swW;
+		var colourLabel = makeText(rightX, themeY + 5, labelW, "COLOR (C)", 16, 0xFFFFFFFF, 1.5);
+		addAnim(colourLabel, 40, 0, 0.38, 1);
+		for (i in 0...nThemes) themeSwatchX.push(rightX + labelW + i * slotW + (slotW - swW) / 2);
+		themeRingIdx = addSkin(R_RING, themeSwatchX[themeIdx] - 6, themeY - 6, swW + 12, swH + 12, 40, 0.4);
+		for (i in 0...nThemes)
+		{
+			var sw:FlxSprite = makeSkin(roleStyle[R_SWATCH], themeSwatchX[i], themeY, swW, swH, roleCorner[R_SWATCH]);
+			sw.color = themeMain[i];
+			addAnim(sw, 40, 0, 0.4 + i * 0.03, roleAlpha[R_SWATCH]);
+			themeHits.push(makeBox(rightX + labelW + i * slotW, themeY - 8, slotW, swH + 16, 0xFFFFFFFF, 0));
+		}
+
 		// Back button (a small card).
 		var backLabel = makeText(safeL + 14, H - MARGIN - 50, 0, "BACK", 34, 0xFFFFFFFF, 2);
 		var bx:Float = backLabel.x - 14;
 		var by:Float = backLabel.y - 8;
 		var bw:Float = backLabel.width + 28;
 		var bh:Float = backLabel.height + 16;
-		addCard(bx, by, bw, bh, 0, 0.45);
+		addSkin(R_BTN, bx, by, bw, bh, 0, 0.45);
 		addAnim(backLabel, 0, 40, 0.45, 1);
 		backBox = makeBox(bx, by, bw, bh, 0xFFFFFFFF, 0);
 
@@ -1334,6 +1727,7 @@ class ReceptorFXMenu extends Module
 		idleTimer = 0;
 
 		refreshRows(true);
+		applyTheme();
 		applyPanelAnim();
 	}
 
@@ -1348,7 +1742,7 @@ class ReceptorFXMenu extends Module
 
 		var err:String = c.lastError;
 		if (err != null && err.length > 140) err = err.substr(0, 140) + "...";
-		infoText.text = "UP/DOWN or tap: choose (applies live)\nT: sound on/off   V: volume   P: test sound\nENTER/BACK or tap BACK: save & close\n"
+		infoText.text = "UP/DOWN, tap or drag the list: choose / scroll\nT: sound   V: volume   P: test sound   C: colour\nENTER/BACK or tap BACK: save & close\n"
 			+ "Engine: " + c.scriptCall("engineLabel")
 			+ ((err != null && err != "") ? ("\nLast error: " + err) : "");
 		// Keep the info block glued to the bottom edge however many lines it has.
@@ -1446,15 +1840,15 @@ class ReceptorFXMenu extends Module
 		// Smooth selection bar, list scrolling, row emphasis and description fade (frame-rate independent).
 		var k:Float = 1 - Math.exp(-16 * elapsed);
 		var maxScroll:Float = rowTexts.length - visRows;
-		var scrollTarget:Float = clampScroll(cursor - (visRows - 1) / 2, maxScroll);
-		scrollPos += (scrollTarget - scrollPos) * k;
+		var dragging:Bool = (dragMode == 2) || (dragMode == 1 && dragMoved);
+		if (!dragging) scrollPos += (scrollGoal - scrollPos) * k;
 		barPos += (cursor - barPos) * k;
 		layoutRows(maxScroll);
 		for (i in 0...rowCur.length)
 		{
-			var target:Float = (i == cursor) ? 1.0 : 0.6;
+			var target:Float = (i == cursor) ? 1.0 : 0.72;
 			rowCur[i] += (target - rowCur[i]) * k;
-			animAlpha[rowAnimIdx[i]] = rowCur[i] * rowEdge[i];
+			animAlpha[rowAnimIdx[i]] = rowCur[i] * (listMasked ? 1.0 : rowEdge[i]);
 		}
 		descFade += (1 - descFade) * (1 - Math.exp(-10 * elapsed));
 		animAlpha[descIdx] = descFade;
@@ -1474,14 +1868,30 @@ class ReceptorFXMenu extends Module
 			}
 			catch (e:Dynamic) {}
 
+			// Dragging the list or the scroll thumb with a finger; a tap (no movement) selects the row under the finger.
+			var tappedRow:Int = -1;
+			try
+			{
+				tappedRow = updateDrag(elapsed, maxScroll);
+			}
+			catch (e:Dynamic)
+			{
+				dragMode = 0;
+			}
+			if (tappedRow >= 0) newCursor = tappedRow;
+
 			if (TouchUtil.justPressed)
 			{
-				for (i in 0...rowBoxes.length)
-					if (rowEdge[i] > 0.5 && TouchUtil.overlaps(rowBoxes[i], panelCam)) newCursor = i;
+				// Scroll bar (not on the thumb): upper half = page up, lower half = page down.
+				if (dragMode != 2)
+				{
+					if (trackUpBox != null && TouchUtil.overlaps(trackUpBox, panelCam)) newCursor = cursor - (visRows - 1);
+					if (trackDownBox != null && TouchUtil.overlaps(trackDownBox, panelCam)) newCursor = cursor + (visRows - 1);
+				}
 
-				// Scroll bar: upper half = page up, lower half = page down.
-				if (trackUpBox != null && TouchUtil.overlaps(trackUpBox, panelCam)) newCursor = cursor - (visRows - 1);
-				if (trackDownBox != null && TouchUtil.overlaps(trackDownBox, panelCam)) newCursor = cursor + (visRows - 1);
+				// Colour swatches.
+				for (i in 0...themeHits.length)
+					if (TouchUtil.overlaps(themeHits[i], panelCam)) chooseTheme(i);
 
 				// Sound controls.
 				if (soundToggleBox != null && TouchUtil.overlaps(soundToggleBox, panelCam)) toggleSound(c);
@@ -1496,6 +1906,7 @@ class ReceptorFXMenu extends Module
 				if (FlxG.keys.justPressed.T) toggleSound(c);
 				if (FlxG.keys.justPressed.V) changeVolume(c, c.scriptCall("getSoundVolume") >= 0.99 ? -1.0 : 0.1);
 				if (FlxG.keys.justPressed.P) c.scriptCall("playPressSound", [true]);
+				if (FlxG.keys.justPressed.C) chooseTheme(themeIdx + 1);
 			}
 			catch (e:Dynamic) {}
 
@@ -1507,6 +1918,14 @@ class ReceptorFXMenu extends Module
 			if (newCursor != cursor)
 			{
 				cursor = newCursor;
+				if (tappedRow >= 0)
+				{
+					// A tap keeps the list where it is, only scrolling as far as needed to show the row.
+					if (cursor < scrollGoal) scrollGoal = cursor;
+					if (cursor > scrollGoal + visRows - 1) scrollGoal = cursor - (visRows - 1);
+					scrollGoal = clampScroll(scrollGoal, maxScroll);
+				}
+				else scrollGoal = clampScroll(cursor - (visRows - 1) / 2, maxScroll);
 				c.scriptCall("setStyle", [cursor, false]); // live, saved on close
 				releasePreview();
 				refreshRows(false);
@@ -1522,6 +1941,114 @@ class ReceptorFXMenu extends Module
 		updateSoundCard(c, elapsed);
 		updatePreview(elapsed, controls, c);
 		applyPanelAnim();
+	}
+
+	/** The pointer (finger, or the mouse on desktop) in screen coordinates. False when there isn't one. */
+	function readPointer():Bool
+	{
+		try
+		{
+			var t:Dynamic = TouchUtil.touch;
+			if (t == null || touchPt == null || panelCam == null) return false;
+			t.getWorldPosition(panelCam, touchPt);
+			ptX = touchPt.x;
+			ptY = touchPt.y;
+			return true;
+		}
+		catch (e:Dynamic)
+		{
+			return false;
+		}
+	}
+
+	function rowAt(y:Float):Int
+	{
+		var idx:Int = Std.int(Math.floor((y - listRowY + 4) / rowH + scrollPos));
+		if (idx < 0 || idx >= rowTexts.length) return -1;
+		return idx;
+	}
+
+	function thumbHit():Bool
+	{
+		if (thumbIdx < 0) return false;
+		var ty:Float = animBY[thumbIdx];
+		return ptX >= trackX - 24 && ptX <= trackX + trackW + 24 && ptY >= ty - 14 && ptY <= ty + thumbH + 14;
+	}
+
+	/**
+	 * Finger dragging. Press on the list: drag up/down scrolls it (with a little flick), a press that never moves
+	 * is a tap and selects that row when the finger lifts. Press on the scroll thumb: it follows the finger.
+	 * Returns the tapped row (or -1).
+	 */
+	function updateDrag(elapsed:Float, maxScroll:Float):Int
+	{
+		var tapped:Int = -1;
+		var down:Bool = TouchUtil.pressed;
+
+		if (dragMode == 0)
+		{
+			if (TouchUtil.justPressed && readPointer())
+			{
+				if (maxScroll > 0 && thumbHit())
+				{
+					dragMode = 2;
+					dragGrab = ptY - animBY[thumbIdx];
+				}
+				else if (ptX >= listVX && ptX <= listVX + listVW && ptY >= listVY && ptY <= listVY + listVH)
+				{
+					dragMode = 1;
+					dragStartY = ptY;
+					dragStartScroll = scrollPos;
+					dragMoved = false;
+					dragRow = rowAt(ptY);
+					dragVel = 0;
+					dragLastScroll = scrollPos;
+				}
+			}
+			return -1;
+		}
+
+		if (down && readPointer())
+		{
+			if (dragMode == 1)
+			{
+				if (!dragMoved && maxScroll > 0 && Math.abs(ptY - dragStartY) > DRAG_THRESHOLD)
+				{
+					dragMoved = true;
+					dragStartY = ptY; // start from here, so the list doesn't jump
+					dragStartScroll = scrollPos;
+				}
+				if (dragMoved)
+				{
+					scrollPos = clampScroll(dragStartScroll - (ptY - dragStartY) / rowH, maxScroll);
+					scrollGoal = scrollPos;
+					var v:Float = (scrollPos - dragLastScroll) / Math.max(elapsed, 0.001);
+					dragVel += (v - dragVel) * 0.4;
+					dragLastScroll = scrollPos;
+				}
+			}
+			else
+			{
+				var span:Float = trackH - thumbH;
+				if (span > 1 && maxScroll > 0)
+				{
+					scrollPos = clampScroll((ptY - dragGrab - trackY) / span * maxScroll, maxScroll);
+					scrollGoal = scrollPos;
+				}
+			}
+		}
+		else
+		{
+			// Finger lifted.
+			if (dragMode == 1)
+			{
+				if (!dragMoved) tapped = dragRow;
+				else scrollGoal = clampScroll(scrollPos + dragVel * 0.15, maxScroll); // a flick keeps gliding a little
+			}
+			dragMode = 0;
+			dragMoved = false;
+		}
+		return tapped;
 	}
 
 	function clampScroll(v:Float, maxScroll:Float):Float
@@ -1549,7 +2076,8 @@ class ReceptorFXMenu extends Module
 
 			animBY[rowAnimIdx[i]] = top + 6;
 			rowBoxes[i].y = top - 4;
-			rowTexts[i].visible = edge > 0.01;
+			// With the list mask the camera does the cutting; only rows that are in (or at) the view are drawn.
+			rowTexts[i].visible = listMasked ? (slot > -1.0 && slot < visRows) : (edge > 0.01);
 		}
 
 		var barSlot:Float = barPos - scrollPos;
@@ -1558,14 +2086,10 @@ class ReceptorFXMenu extends Module
 		var barEdge:Float = Math.min((barSlot + 0.9) / 0.9, (visRows - barSlot - 0.1) / 0.9);
 		if (barEdge < 0) barEdge = 0;
 		if (barEdge > 1) barEdge = 1;
-		animAlpha[barIdx] = 0.92 * barEdge;
+		animAlpha[barIdx] = roleAlpha[R_BAR] * (listMasked ? 1.0 : barEdge);
 
 		if (thumbIdx >= 0 && maxScroll > 0)
 		{
-			var thumbH:Float = Math.max(26, trackH * visRows / rowTexts.length);
-			var thumb:Dynamic = animObjs[thumbIdx];
-			thumb.scale.y = thumbH;
-			thumb.updateHitbox();
 			animBY[thumbIdx] = trackY + (trackH - thumbH) * (scrollPos / maxScroll);
 		}
 	}
@@ -1602,9 +2126,7 @@ class ReceptorFXMenu extends Module
 		if (volLabel != lastVolLabel) { volText.text = volLabel; lastVolLabel = volLabel; }
 
 		// The bar's fill and the toggle's orange layer follow the settings smoothly.
-		var w:Float = Math.max(0.001, volFillW * vol);
-		volFill.scale.x = w;
-		volFill.updateHitbox();
+		setVolFill(vol);
 
 		soundOnFade += ((on ? 1.0 : 0.0) - soundOnFade) * (1 - Math.exp(-14 * elapsed));
 		animAlpha[soundOnIdx] = 0.95 * soundOnFade;
@@ -1708,6 +2230,15 @@ class ReceptorFXMenu extends Module
 		catch (e:Dynamic) {}
 		previewRig = null;
 		rowEdge = [];
+		skinObjs = [];
+		skinRoles = [];
+		skinKeys = [];
+		skinGraphics = [];
+		themeHits = [];
+		themeSwatchX = [];
+		themeRingIdx = -1;
+		dragMode = 0;
+		dragMoved = false;
 		trackUpBox = null;
 		trackDownBox = null;
 		soundToggleBox = null;
@@ -1760,6 +2291,21 @@ class ReceptorFXMenu extends Module
 		}
 		catch (e:Dynamic) {}
 		panelCam = null;
+
+		try
+		{
+			if (listCam != null && FlxG.cameras.list.contains(listCam)) FlxG.cameras.remove(listCam, true);
+		}
+		catch (e:Dynamic) {}
+		listCam = null;
+		listMasked = false;
+		addToList = false;
+		releaseBoxArt();
+		if (touchPt != null)
+		{
+			try { touchPt.put(); } catch (e:Dynamic) {}
+			touchPt = null;
+		}
 
 		// Only hand persistentUpdate back to the state we took it from (never to a different, newer state).
 		try

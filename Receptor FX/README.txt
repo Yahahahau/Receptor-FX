@@ -1,4 +1,4 @@
-RECEPTOR FX - Prototype v0.1.6 (experimental)
+RECEPTOR FX - Prototype v0.1.7 (experimental)
 =============================================
 Adds animations to your receptor arrows (the grey arrows you press) in Friday Night Funkin' V-Slice.
 
@@ -9,14 +9,17 @@ INSTALL
 HOW TO USE
   Main Menu -> "RECEPTOR FX" button on the left (tap / click, or press M on a keyboard).
   - UP/DOWN, mouse wheel or tap a row : choose a style (it applies immediately; you can watch the preview)
-    The list has 10 styles and scrolls when they don't all fit (scroll bar on the right edge of the card:
-    tap its upper / lower half to page up / down).
+    The list has 10 styles and scrolls when they don't all fit: DRAG THE LIST with your finger (or the mouse), or
+    drag the scroll bar's handle; tapping the bar above / below the handle pages up / down. A tap that doesn't move
+    selects the row when you lift your finger. Text is masked to the list, it never spills outside the card.
+  - COLOR strip (under the sound card), or key C : six colour themes (orange, pink, cyan, green, purple, red).
+    The whole panel is re-coloured at once; the choice is saved.
   - Press your note keys or tap the preview arrows : try it out
   - PRESS SOUND card (under the preview): ON/OFF toggle, volume - / +, PREVIEW SOUND.
     Keyboard: T = sound on/off, V = volume +10% (wraps to 10%), P = play the sound once.
   - ENTER / ESC / tap BACK : save and close
-  The settings are saved in the game's save file (mod options "receptor-fx": style, soundEnabled, soundVolume).
-  Saves from v0.1.0 - v0.1.3 load fine: sound defaults to OFF at 50%.
+  The settings are saved in the game's save file (mod options "receptor-fx": style, soundEnabled, soundVolume, theme).
+  Saves from v0.1.0 - v0.1.6 load fine: sound defaults to OFF at 50%, theme to ORANGE.
 
 STYLES
   OFF              - vanilla behaviour, receptors aren't touched
@@ -34,6 +37,27 @@ STYLES
   LANE CASCADE     - (10) pressing a lane pulses it (~8%); the other lanes answer later the further away they are
                      (50 ms per lane, max ~5%), with smooth scale + slight opacity dip. Visual only.
   Styles 1-5 (OFF ... DIRECTIONAL POP) are unchanged from v0.1.3, same numbers, same saved ids 0-4.
+
+CHANGES IN 0.1.7  (hand-drawn boxes, colour themes, finger-drag scrolling, masked list)
+  - The settings panel is drawn with your four hand-drawn boxes (images/receptorfx/boxui.png + .xml, "Box ui").
+    Each box is cut as a 9-slice (corners stay as drawn, edges stretch) and baked ONCE when the panel opens, so nothing is
+    drawn per frame. All four stay described in ReceptorFXMenu.hxc (BOX_X / BOX_Y, roles R_CARD ... R_FILL):
+      Type-A dark fill + white outline  -> "selected" look (ring around the chosen colour)
+      Type-B light grey fill            -> buttons
+      Type-C white fill + dark outline  -> cards, selected row, scroll handle, volume fill, colour swatches
+      Type-D light grey fill            -> scroll track
+    If the picture is missing the panel falls back to plain boxes (and says so in "Last error").
+  - Colour: the boxes are tinted by multiplying with the theme colour (so a white fill gives exactly that colour), the
+    background is a grey copy of the old picture (panelbg_tint.png) tinted with a darker shade of the same colour. Cards
+    are ~80% opaque, so the picture shows through a little. Six themes, the strip under the sound card or key C changes
+    them live; the choice is saved as "theme".
+  - Scrolling by finger: drag the list up/down (with a short flick), or drag the scroll handle. A tap selects the row.
+    Taps on the sound buttons, the preview arrows, BACK and the colour swatches are unchanged.
+  - Masked list: the rows and the selection bar are drawn by their own camera whose viewport is exactly the list area, so
+    half-scrolled rows and the slide-in are cut off at the edge instead of drawing over the card. If that camera can't be
+    created the old fade-out at the edges is used.
+  - Still not run in the game: everything here is written from reading the engine/Flixel sources; the mock images in docs/
+    are PIL renders of the same geometry, not captures.
 
 CHANGES IN 0.1.6  (Main Menu button = picture button, like the game's Options button)
   - On phones the button is now the game's own FunkinOptionsButton class (the same class as the stock Options

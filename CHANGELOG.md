@@ -1,4 +1,10 @@
 # Changelog
+## 0.1.7
+- Settings panel uses the owner's 4 hand-drawn boxes (Box ui, shared/images/receptorfx/boxui.png/.xml) as baked 9-slices, all four kept as constants (BOX_X/BOX_Y + roles) for future screens; plain-box fallback.
+- 6 colour themes (vivid, ~80% opaque cards, grey background picture tinted), swatch strip + key C, saved as `theme` in the mod options (old saves load, default 0).
+- Finger/mouse drag scrolling for the list (tap vs drag threshold 14 px, flick) and for the scroll handle; page up/down on the track kept.
+- Masked list via a viewport camera: no text outside the list area.
+- tools/panel_mock/render_panel_mock.py (PIL mock of the layout, not a capture), tools/showcase_harness/tests/drag_tests.py (logic port, 17/17). Not run in the game.
 ## 0.1.6
 - Main Menu button on phones: the game's FunkinOptionsButton with original "MOTION" art (idle/hold/confirm), on camControls above the stock Options button, stacking above other mods' buttons (e.g. Mobile Like PC "ARROWS"). Text button kept as fallback (desktop / failure).
 - Main Menu detection via Std.isOfType (subclasses count).

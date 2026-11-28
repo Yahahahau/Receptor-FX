@@ -98,7 +98,7 @@ Engine APIs checked in the three source trees (0.8.7, Preview 4 f0c1d9c, preview
       re-sort or iterate PlayState members could see 16 extra FlxSprites.
   U5  Ring colours are the default FNF lane colours; they are not read from a custom NoteStyle.
   U6  The settings preview uses the default note style (there is no active song on the Main Menu). In songs the real receptors are used.
-  U7  List scrolling: keys, wheel, tapping rows and tapping the scroll bar; there is no touch-drag scrolling yet.
+  U7  List scrolling: keys, wheel, tapping rows and tapping the scroll bar; touch-drag scrolling of the list and handle was added in v0.1.7 (not tested in the game).
   U8  Strumline.fadeInArrows() tweens receptor alpha; Lane Cascade's opacity dip is a delta on top of it. If a cascade ran while
       that tween is still running the final alpha could be off by one frame's dip; cascades only start after a press, i.e. after the intro.
   U9  Press sound default is OFF at 50% (ClickDown is quiet, mean -23.7 dB). The MP4 plays it at 100%.

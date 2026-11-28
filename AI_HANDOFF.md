@@ -1,7 +1,7 @@
 # AI HANDOFF - Receptor FX (read this first)
 
 Context file so another AI (e.g. ChatGPT) or developer can continue this project without the original chat.
-Current version: **Prototype v0.1.6**. Last updated 2026-11-28.
+Current version: **Prototype v0.1.7**. Last updated 2026-11-28.
 
 ## 0. The user and how to work with them
 - The owner (GitHub: Yahahahau) writes **Thai**; reply in Thai, keep code/identifiers in English. Works mostly on a **phone** (mobile build of V-Slice), so UI must be touch-friendly.
@@ -25,7 +25,7 @@ Two HScript modules in `Receptor FX/scripts/modules/`:
 `isPressAnim(receptor)`, `engineLabel`, `isPreviewEngine`, `reportError(msg)`; fields `styleNames`, `styleDescriptions`, `lastError`.
 
 ### Settings (Save.instance.getModOptions("receptor-fx"))
-`{style:Int 0..9, soundEnabled:Bool, soundVolume:Float 0..1}`. Old saves only have `style`; the other keys default to false / 0.5.
+`{style:Int 0..9, soundEnabled:Bool, soundVolume:Float 0..1, theme:Int 0..5}`. Old saves only have `style`; the other keys default to false / 0.5 / 0. Core API also has `getTheme`, `getThemeCount`, `setTheme(theme, save)`.
 Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IMPACT RECOIL, 6 ORBIT SNAP, 7 ECHO TRACE, 8 SHOCKWAVE, 9 LANE CASCADE. **Never renumber.**
 
 ## 2. Animation engine (core design - keep it)
@@ -66,6 +66,15 @@ Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IM
 - Receptor FX does the same (`tickSpriteButton`, `createSpriteButton`, `placeSpriteButton`, `dropSpriteButton` in ReceptorFXMenu.hxc) but keeps its own health checks, and stacks above MLPC's button instead of overlapping it. Class path: 0.8.x `funkin.mobile.ui.mainmenu.FunkinOptionsButton`, P4 `funkin.touch.ui.FunkinOptionsButton`. Fallback: v0.1.5 text button (`spriteMode = 0`).
 - Do not copy MLPC art/code into this repo; only the technique.
 
+## 4d. v0.1.7 box skins, themes, drag scrolling, masked list (owner's Box ui)
+- Art: the owner drew 4 rounded boxes (`shared/images/receptorfx/boxui.png/.xml`, from "Box ui.zip", made with Hat Packer). Cells are 258x258 with the picture 256x256 at +1 px; Type-A (x0,y258) dark fill/white outline, Type-B (x0,y0) fill 211, Type-C (x258,y0) white fill/dark outline, Type-D (x516,y0) fill 219. Constants `BOX_X/BOX_Y/BOX_PAD/BOX_ART/BOX_CORNER(48)` in ReceptorFXMenu.hxc. **Keep all four**; the owner wants them for future UI.
+- Skins: `loadBoxArt` copies the four pictures into small BitmapDatas once per panel open; `bakeSkin` draws the 9 patches with `BitmapData.draw(art, matrix, null, null, clipRect, true)` into a `makeGraphic(w,h,0,true)` sprite (same pattern as FlxSpriteUtil.updateSpriteGraphic); `makeSkin` shares identical-size bakes (cache `skinKeys/skinGraphics`); `addSkin(role, ...)` registers it for the open animation and recolouring. Falls back to `makeBox` when the picture can't be read.
+- Colour: `sprite.color` (multiply) from `roleColor(role, themeMain[themeIdx])`; `roleAlpha` gives the slightly see-through look; background = `panelbg_tint.png` (grey copy of panelbg) tinted with `mixColor(main, black, BG_DARK)`. Themes are `themeNames/themeMain`; the core only stores the index.
+- Masking: `listCam` = `FlxCamera(x,y,w,h,1)` with `scroll.set(x,y)`, added after `panelCam`; list objects (selection bar, labels) have `scrollFactor(1,1)` so world == screen coordinates. Hit boxes (`rowBoxes` etc.) are still plain geometry tested against `panelCam`.
+- Drag: `readPointer()` uses `TouchUtil.touch.getWorldPosition(panelCam, touchPt)` (FlxTouch on phones, FlxMouse on desktop; the game itself uses the same call). `updateDrag`: press on the list -> drag mode 1 (14 px dead zone, no jump, flick via `dragVel`), tap = release without moving -> row; press on the handle -> mode 2. `scrollGoal` replaces the old "always recentre on the cursor" (keys still recentre; taps only scroll as far as needed). Logic port + tests: `tools/showcase_harness/tests/drag_tests.py`.
+- Mock: `python3 -I tools/panel_mock/render_panel_mock.py "Receptor FX" <outdir>` (PIL, same layout numbers; AtlasText/preview arrows are placeholders).
+- **Untested in the game.** Things to check first: boxes visible and not seamed; tint colours; list clipped; dragging with a finger; theme persists; "Last error" text.
+
 ## 5. History of real bugs (so they are not re-introduced)
 1. Panel was covered by mobile Options/ARROWS buttons -> own overlay camera, hide the Main Menu button while open.
 2. Preview arrows ran off screen -> slots computed from the safe area.
@@ -77,7 +86,7 @@ Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IM
 ## 6. Status (be honest about it)
 - **Nothing has been compiled or run in the game.** No Haxe compiler was available when writing (downloads blocked). Validation so far: `tools/static_check.py` (imports resolved against engine source trees, bracket balance), the Python port + 27 tests, asset inspection.
 - The showcase video `docs/ReceptorFX_v0.1.4_Animation_Showcase.mp4` is a **harness render** (real atlas + real sound + ported maths), not a game capture.
-- Unresolved list: `docs/DEV_REPORT.txt` section 5 (sound path on Preview 4, ghost insertion into PlayState, ring colours fixed to default FNF lane colours, preview uses default NoteStyle, no touch-drag scrolling, fadeInArrows alpha interplay).
+- Unresolved list: `docs/DEV_REPORT.txt` section 5 (sound path on Preview 4, ghost insertion into PlayState, ring colours fixed to default FNF lane colours, preview uses default NoteStyle, touch-drag scrolling added in v0.1.7 (untested), fadeInArrows alpha interplay).
 
 ## 7. How to work on it
 1. Read `Receptor FX/scripts/modules/ReceptorFX.hxc` top to bottom (about 1200 lines); then the Menu module.
@@ -87,4 +96,4 @@ Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IM
 5. Update `README` checklist + `CHANGELOG.md`; say what was not tested.
 
 ## 8. Ideas not started
-- Touch-drag list scrolling; ring colours from the NoteStyle; per-style intensity slider; user-chosen sound; hand-drawn animated UI and a custom Main Menu button art (label MOTION?); testing on both engine versions and reporting the panel's "Last error" text back.
+- Ring colours from the NoteStyle; per-style intensity slider; user-chosen sound; hand-drawn animated UI and a custom Main Menu button art (label MOTION?); testing on both engine versions and reporting the panel's "Last error" text back.

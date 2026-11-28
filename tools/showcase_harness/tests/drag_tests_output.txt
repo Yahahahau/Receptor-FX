@@ -1,0 +1,19 @@
+PASS rowAt centre of row 4 (slot 2)
+PASS rowAt above list is -1 or row>=0
+PASS rowAt past the last row = -1
+PASS tap (5 px jitter) returns the row
+PASS no jump when the drag starts
+PASS 2 rows of finger travel = 2 rows of scroll
+PASS drag release does not tap
+PASS clamped at max
+PASS clamped at 0
+PASS thumb grabbed
+PASS thumb does not jump when grabbed
+PASS thumb to bottom = maxScroll
+PASS thumb to top = 0
+PASS thumb released
+PASS press elsewhere ignored
+PASS short list: no scroll, release after movement is a tap
+PASS flick glides on (goal > position) and stays in range
+
+0 failure(s)
