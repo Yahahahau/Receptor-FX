@@ -16,7 +16,7 @@ import funkin.util.ReflectUtil;
 import funkin.util.TouchUtil;
 
 /**
- * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.4)
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.5)
  *
  * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
  *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
@@ -80,7 +80,17 @@ class ReceptorFXMenu extends Module
 	var idleTimer:Float = 0;
 
 	var updateHook:Dynamic = null;
+	var stateHook:Dynamic = null;
 	var destroyed:Bool = false;
+
+	// v0.1.5: button rebuild back-off, and an automatic "low-end device" flag (slow frames -> lighter work).
+	var buttonFails:Int = 0;
+	var buttonAge:Float = 0;
+	var frontCooldown:Float = 0;
+	var frontMoves:Int = 0;
+	var frameAvg:Float = 0.0167;
+	var lowEnd:Bool = false;
+	var previewKeyHeld:Array<Bool> = [false, false, false, false];
 
 	// Two independent drivers: the FlxG post-update signal and the module's own update event.
 	// If the signal ever stops calling us, the module event takes over (and the other way round).
@@ -94,6 +104,17 @@ class ReceptorFXMenu extends Module
 
 		updateHook = function() { onPostUpdate(); };
 		FlxG.signals.postUpdate.add(updateHook);
+
+		// A second, independent way to notice a new state (the module event can be missed). Both end in tick(),
+		// which is harmless to call twice.
+		stateHook = function() { onStateSwitched(); };
+		FlxG.signals.postStateSwitch.add(stateHook);
+	}
+
+	function onStateSwitched():Void
+	{
+		if (destroyed) return;
+		try { tick(0); } catch (e:Dynamic) {}
 	}
 
 	function core():Dynamic
@@ -181,6 +202,14 @@ class ReceptorFXMenu extends Module
 	{
 		if (destroyed) return;
 
+		// Smoothed frame time -> "low-end" flag with hysteresis (below ~31 fps on average = on, above ~45 fps = off).
+		if (frameElapsed > 0 && frameElapsed < 0.25)
+		{
+			frameAvg += (frameElapsed - frameAvg) * 0.04;
+			if (lowEnd) { if (frameAvg < 0.022) lowEnd = false; }
+			else if (frameAvg > 0.032) lowEnd = true;
+		}
+
 		try
 		{
 			var st:Dynamic = FlxG.state;
@@ -247,6 +276,11 @@ class ReceptorFXMenu extends Module
 			FlxG.signals.postUpdate.remove(updateHook);
 			FlxG.signals.postUpdate.add(updateHook);
 		}
+		if (stateHook != null && !destroyed)
+		{
+			FlxG.signals.postStateSwitch.remove(stateHook);
+			FlxG.signals.postStateSwitch.add(stateHook);
+		}
 
 		// Build the button right now, whichever driver is alive.
 		tick(0);
@@ -268,6 +302,10 @@ class ReceptorFXMenu extends Module
 		healthTimer = 0;
 		retryTimer = 0;
 		openBlock = 0;
+		buttonFails = 0;
+		buttonAge = 0;
+		frontMoves = 0;
+		frontCooldown = 0;
 	}
 
 	// =========================
@@ -282,51 +320,87 @@ class ReceptorFXMenu extends Module
 
 			if (buttonBox != null)
 			{
-				// Cheap check every frame, fuller check a few times per second.
-				var healthy:Bool = (buttonState == st);
+				// Very cheap check every frame, a fuller one about 8 times a second.
+				var healthy:Bool = (buttonState == st) && buttonBox.exists;
 				healthTimer += elapsed;
-				if (healthy && healthTimer >= 0.25)
+				frontCooldown -= elapsed;
+				if (healthy && healthTimer >= 0.12)
 				{
 					healthTimer = 0;
-					healthy = buttonCam != null
-						&& FlxG.cameras.list.contains(buttonCam)
-						&& buttonBox.exists
-						&& st.members.indexOf(buttonBox) >= 0;
-					if (healthy && !buttonBox.visible)
+					healthy = buttonCam != null && FlxG.cameras.list.indexOf(buttonCam) >= 0;
+					if (healthy)
 					{
-						buttonBox.visible = true;
-						buttonTitle.visible = true;
-						buttonDesc.visible = true;
+						// Our sprites got taken out of the state (or the state was cleared)? Put them back; no rebuild needed.
+						var members:Array<Dynamic> = st.members;
+						if (members.indexOf(buttonBox) < 0) st.add(buttonBox);
+						if (members.indexOf(buttonTitle) < 0) st.add(buttonTitle);
+						if (members.indexOf(buttonDesc) < 0) st.add(buttonDesc);
+
+						// Somebody reset the cameras of our sprites? Point them at our camera again.
+						if (buttonBox.cameras == null || buttonBox.cameras.length == 0 || buttonBox.cameras[0] != buttonCam)
+						{
+							buttonBox.cameras = [buttonCam];
+							buttonTitle.cameras = [buttonCam];
+							buttonDesc.cameras = [buttonCam];
+						}
+
+						if (!buttonBox.visible)
+						{
+							buttonBox.visible = true;
+							buttonTitle.visible = true;
+							buttonDesc.visible = true;
+						}
+
+						// Something was added after us and may be drawn over the button: move to the front again.
+						// (At most a few times per screen, so two mods can never fight over it.)
+						var top:Int = st.members.indexOf(buttonDesc);
+						if (top >= 0 && top < st.members.length - 1 && frontCooldown <= 0 && frontMoves < 6)
+						{
+							frontCooldown = 1.5;
+							frontMoves++;
+							st.remove(buttonBox, true);
+							st.remove(buttonTitle, true);
+							st.remove(buttonDesc, true);
+							st.add(buttonBox);
+							st.add(buttonTitle);
+							st.add(buttonDesc);
+						}
 					}
 				}
 
-				if (!healthy) discardButton();
+				if (!healthy)
+				{
+					discardButton();
+					retryTimer = 0; // rebuild right now, not after a delay
+				}
 			}
 
 			if (buttonBox == null)
 			{
 				retryTimer -= elapsed;
 				if (retryTimer > 0) return;
-				retryTimer = 1.0;
 				createButton();
+				buttonFails = 0;
 			}
 
 			// Keep the layout current: other mods or the menu itself may add sprites.
+			// Quick while the menu is still settling, then rare (every layout pass walks every sprite on screen).
+			buttonAge += elapsed;
 			layoutTimer += elapsed;
-			if (layoutTimer >= 0.2)
+			var interval:Float = (buttonAge < 2.0) ? 0.25 : (lowEnd ? 3.0 : 1.5);
+			if (layoutTimer >= 0.3 && st.members.length != lastMemberCount) interval = 0.3;
+			if (layoutTimer >= interval && st.subState == null)
 			{
-				var changed:Bool = st.members.length != lastMemberCount;
-				if (changed || layoutTimer >= 0.5)
-				{
-					layoutTimer = 0;
-					layoutButton(false);
-				}
+				layoutTimer = 0;
+				layoutButton(false);
 			}
 		}
 		catch (e:Dynamic)
 		{
-			reportMenuError("Could not set up the Main Menu button: " + e);
+			buttonFails++;
+			if (buttonFails == 1 || buttonFails % 10 == 0) reportMenuError("Could not set up the Main Menu button (attempt " + buttonFails + "): " + e);
 			discardButton();
+			retryTimer = Math.min(0.15 * buttonFails, 1.5);
 		}
 	}
 
@@ -353,6 +427,11 @@ class ReceptorFXMenu extends Module
 	{
 		buttonState = FlxG.state;
 		buttonCam = FlxG.camera;
+		// A stale default camera (not in the list any more) can't draw anything: use the first live one.
+		if (buttonCam == null || FlxG.cameras.list.indexOf(buttonCam) < 0) buttonCam = FlxG.cameras.list[0];
+		buttonAge = 0;
+		frontMoves = 0;
+		frontCooldown = 0;
 
 		buttonBox = makeBox(0, 0, 10, 10, 0xFF000000, 0.45);
 		buttonTitle = makeText(0, 0, 0, "RECEPTOR FX", BTN_TITLE_SIZE, 0xFFFFFFFF, 2);
@@ -588,11 +667,16 @@ class ReceptorFXMenu extends Module
 	var animDY:Array<Float> = [];
 	var animDelay:Array<Float> = [];
 	var animAlpha:Array<Float> = [];
+	// What was applied last (v0.1.5): elements that finished animating and did not change are skipped.
+	var animLX:Array<Float> = [];
+	var animLY:Array<Float> = [];
+	var animLA:Array<Float> = [];
 
 	var PANEL_TOTAL:Float = 1.0; // seconds of "open" progress (last element finishes at 0.45 + 0.5 s)
 	var ELEMENT_TIME:Float = 0.5;
 	var panelClock:Float = 0;
 	var panelDir:Int = 1;
+	var animSettled:Bool = false;
 
 	var panelBg:FlxSprite = null;
 	var panelBgIsImage:Bool = false;
@@ -651,6 +735,9 @@ class ReceptorFXMenu extends Module
 		animDY.push(dy);
 		animDelay.push(delay);
 		animAlpha.push(alpha);
+		animLX.push(-99999.0);
+		animLY.push(-99999.0);
+		animLA.push(-1.0);
 		obj.alpha = 0;
 		return animObjs.length - 1;
 	}
@@ -751,6 +838,7 @@ class ReceptorFXMenu extends Module
 		panelOpenedFrames = 0;
 		panelClock = 0;
 		panelDir = 1;
+		animSettled = false;
 
 		animObjs = [];
 		animBX = [];
@@ -759,6 +847,9 @@ class ReceptorFXMenu extends Module
 		animDY = [];
 		animDelay = [];
 		animAlpha = [];
+		animLX = [];
+		animLY = [];
+		animLA = [];
 
 		styleOnOpen = c.scriptCall("getStyle");
 		cursor = styleOnOpen;
@@ -785,7 +876,7 @@ class ReceptorFXMenu extends Module
 		title.scrollFactor.set(0, 0);
 		addAnim(title, 0, -50, 0.0, 1);
 
-		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.4 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.5 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
 		addAnim(sub, 0, -30, 0.08, 1);
 
 		var rowY:Float = sub.y + sub.height + 22;
@@ -1002,10 +1093,28 @@ class ReceptorFXMenu extends Module
 			if (t > 1) t = 1;
 			var inv:Float = 1 - t;
 			var e:Float = 1 - inv * inv * inv;
+			var px:Float = animBX[i] + animDX[i] * (1 - e);
+			var py:Float = animBY[i] + animDY[i] * (1 - e);
+			var pa:Float = animAlpha[i] * e;
+
+			// Nothing changed since last frame (the common case once the panel is open): don't touch the sprite.
+			if (px == animLX[i] && py == animLY[i] && pa == animLA[i]) continue;
+			animLX[i] = px;
+			animLY[i] = py;
+			animLA[i] = pa;
+
 			var o:Dynamic = animObjs[i];
-			o.setPosition(animBX[i] + animDX[i] * (1 - e), animBY[i] + animDY[i] * (1 - e));
-			o.alpha = animAlpha[i] * e;
+			o.setPosition(px, py);
+			o.alpha = pa;
 		}
+
+		// Once fully open the background and preview fade are final: write them one last time, then skip.
+		if (panelClock >= PANEL_TOTAL && panelDir > 0)
+		{
+			if (animSettled) return;
+			animSettled = true;
+		}
+		else animSettled = false;
 
 		var bt:Float = panelClock / 0.4;
 		if (bt > 1) bt = 1;
@@ -1044,12 +1153,13 @@ class ReceptorFXMenu extends Module
 		// Open / close clock. Closing runs backwards, three times as fast.
 		if (panelDir > 0)
 		{
-			panelClock += elapsed;
+			// Slow devices get the same animation about 2x faster: fewer frames to draw, less waiting.
+			panelClock += elapsed * (lowEnd ? 2.0 : 1.0);
 			if (panelClock > PANEL_TOTAL) panelClock = PANEL_TOTAL;
 		}
 		else
 		{
-			panelClock -= elapsed * 3;
+			panelClock -= elapsed * (lowEnd ? 5 : 3);
 			if (panelClock <= 0)
 			{
 				panelClock = 0;
@@ -1230,7 +1340,11 @@ class ReceptorFXMenu extends Module
 	{
 		if (previewRig == null || previewNotes.length < 4 || previewHits.length < 4) return;
 
-		var keyHeld:Array<Bool> = [controls.NOTE_LEFT, controls.NOTE_DOWN, controls.NOTE_UP, controls.NOTE_RIGHT];
+		var keyHeld:Array<Bool> = previewKeyHeld; // reused every frame, nothing allocated
+		keyHeld[0] = controls.NOTE_LEFT;
+		keyHeld[1] = controls.NOTE_DOWN;
+		keyHeld[2] = controls.NOTE_UP;
+		keyHeld[3] = controls.NOTE_RIGHT;
 		var anyUser:Bool = false;
 		var touching:Bool = TouchUtil.pressed;
 
@@ -1346,6 +1460,9 @@ class ReceptorFXMenu extends Module
 		animDY = [];
 		animDelay = [];
 		animAlpha = [];
+		animLX = [];
+		animLY = [];
+		animLA = [];
 		rowYs = [];
 		rowCur = [];
 		rowAnimIdx = [];
@@ -1396,5 +1513,6 @@ class ReceptorFXMenu extends Module
 			try { closePanel(true); } catch (e:Dynamic) {}
 		}
 		if (updateHook != null) FlxG.signals.postUpdate.remove(updateHook);
+		if (stateHook != null) FlxG.signals.postStateSwitch.remove(stateHook);
 	}
 }

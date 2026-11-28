@@ -1,16 +1,16 @@
-PASS rest-exact after 300 random presses x5 fps x3 seeds: OFF
-PASS rest-exact after 300 random presses x5 fps x3 seeds: PRESS DOWN
-PASS rest-exact after 300 random presses x5 fps x3 seeds: DIRECTIONAL
-PASS rest-exact after 300 random presses x5 fps x3 seeds: BOUNCE
-PASS rest-exact after 300 random presses x5 fps x3 seeds: DIRECTIONAL POP
-PASS rest-exact after 300 random presses x5 fps x3 seeds: IMPACT RECOIL
-PASS rest-exact after 300 random presses x5 fps x3 seeds: ORBIT SNAP
-PASS rest-exact after 300 random presses x5 fps x3 seeds: ECHO TRACE
-PASS rest-exact after 300 random presses x5 fps x3 seeds: SHOCKWAVE
-PASS rest-exact after 300 random presses x5 fps x3 seeds: LANE CASCADE
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: OFF
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: PRESS DOWN
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: DIRECTIONAL
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: BOUNCE
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: DIRECTIONAL POP
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: IMPACT RECOIL
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: ORBIT SNAP
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: ECHO TRACE
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: SHOCKWAVE
+PASS rest-exact after 300 random presses x7 fps (15-240) x3 seeds: LANE CASCADE
 PASS frame-rate independent peaks 30/60/144/240: IMPACT RECOIL  [(8.6, 0.0), (8.5, 0.0), (8.6, 0.0), (8.7, 0.0)]
-PASS frame-rate independent peaks 30/60/144/240: ORBIT SNAP  [(10.5, 20.1), (11.6, 21.9), (11.8, 22.4), (12.4, 23.3)]
-PASS frame-rate independent peaks 30/60/144/240: ECHO TRACE  [(11.2, 0.0), (11.3, 0.0), (11.4, 0.0), (11.6, 0.0)]
+PASS frame-rate independent peaks 30/60/144/240: ORBIT SNAP  [(9.9, 19.0), (11.6, 21.9), (11.8, 22.4), (12.4, 23.3)]
+PASS frame-rate independent peaks 30/60/144/240: ECHO TRACE  [(11.0, 0.0), (11.3, 0.0), (11.4, 0.0), (11.6, 0.0)]
 PASS Impact Recoil lane 0: back -4.8px then forward 8.5px
 PASS Impact Recoil lane 1: back -4.8px then forward 8.5px
 PASS Impact Recoil lane 2: back -4.8px then forward 8.5px

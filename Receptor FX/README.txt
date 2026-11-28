@@ -1,4 +1,4 @@
-RECEPTOR FX - Prototype v0.1.4 (experimental)
+RECEPTOR FX - Prototype v0.1.5 (experimental)
 =============================================
 Adds animations to your receptor arrows (the grey arrows you press) in Friday Night Funkin' V-Slice.
 
@@ -34,6 +34,27 @@ STYLES
   LANE CASCADE     - (10) pressing a lane pulses it (~8%); the other lanes answer later the further away they are
                      (50 ms per lane, max ~5%), with smooth scale + slight opacity dip. Visual only.
   Styles 1-5 (OFF ... DIRECTIONAL POP) are unchanged from v0.1.3, same numbers, same saved ids 0-4.
+
+CHANGES IN 0.1.5  (Main Menu button + low-end phones)
+  Main Menu button:
+  - Rebuilt at once (next frame) when it is lost, with a short back-off (0.15 s, 0.3 s ... max 1.5 s) if building fails,
+    instead of waiting a fixed second. Errors are reported on the 1st failure and every 10th.
+  - If only the sprites were removed from the screen, they are put back (no rebuild); if their camera was reset they are
+    pointed at the right camera again; if something was added after them and may cover them, they move to the front
+    (at most 6 times per screen, so two mods can't fight over it).
+  - A second, independent listener on FlxG.signals.postStateSwitch notices a new screen even if the module event is missed.
+  - Uses the first live camera when FlxG.camera is stale.
+  Low-end phones (all automatic, nothing to configure):
+  - A smoothed frame-time average switches a "low-end" flag on below ~31 fps and off above ~45 fps.
+  - Settings panel: opens/closes about 2x faster when low-end; sprites that finished animating and did not change are
+    skipped each frame; the preview no longer allocates an array per frame; Main Menu layout scans run every 1.5 s
+    (3 s low-end) instead of every 0.5 s.
+  - Gameplay: at most 3 physics sub-steps per receptor per frame (a 50 ms frame still uses steps <= 1/60 s), one
+    isKeyHeld() call per lane instead of two, Echo Trace shows only its first ghost while low-end.
+  - Mod version 0.1.5. No change to input, hit windows, judgements, scoring or the saved settings.
+  NOT TESTED IN GAME: the real cause of the vanishing button was never reproduced (the code was read, not run), so the
+  changes above are defensive. If the button still disappears, tell me the exact route (Freeplay / Story / Options /
+  song end) and the version, and whether the "Last error" line in the panel shows anything.
 
 CHANGES IN 0.1.4
   - 5 new styles (above), all four directions, built on the existing spring rig. Rotation, a per-lane "time since press"

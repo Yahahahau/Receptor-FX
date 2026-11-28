@@ -1,4 +1,8 @@
 # Changelog
+## 0.1.5
+- Main Menu button: rebuilt immediately when lost (back-off on failure), sprites re-attached / re-camera'd / moved to front instead of only rebuilt, extra postStateSwitch listener, stale-camera fallback. Real cause not reproduced (untested in game).
+- Low-end phones: automatic low-end flag from smoothed frame time; panel animation ~2x faster, unchanged sprites skipped, fewer layout scans, no per-frame array in the preview; gameplay physics capped at 3 sub-steps, one isKeyHeld call per lane, Echo Trace single ghost when low-end.
+- Sim port + tests updated (MAX_STEPS, 15/20 fps rest tests): 27/27.
 ## 0.1.4
 - 5 new styles: Impact Recoil, Orbit Snap, Echo Trace, Shockwave, Lane Cascade (save ids 5-9).
 - Optional press sound (ClickDown), on/off + volume, preview button; keys T / V / P in the panel.

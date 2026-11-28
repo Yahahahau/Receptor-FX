@@ -3,7 +3,7 @@ Used (a) to tune constants and (b) by the showcase renderer. NOT the game itself
 import math
 DIR_X=[-1,0,0,1]; DIR_Y=[0,1,-1,0]
 OFF,PD,DIRL,BOUNCE,POP,RECOIL,ORBIT,ECHO,SHOCK,CASC=range(10)
-MAX_ELAPSED=0.1; SUB_STEP=1/120
+MAX_ELAPSED=0.1; SUB_STEP=1/120; MAX_STEPS=3
 ORBIT_SIGN=[-1,1,-1,1]; ORBIT_AMP=[22,17,17,22]; ORBIT_R=[26,30,30,26]
 ECHO_K=[300,170,100]; ECHO_A=[0.5,0.32,0.18]
 RING_DUR=0.34
@@ -27,7 +27,7 @@ def step(r,elapsed,style):
     r.press_events=[]
     if elapsed<=0: return
     if elapsed>MAX_ELAPSED: elapsed=MAX_ELAPSED
-    steps=max(1,math.ceil(elapsed/SUB_STEP)); h=elapsed/steps
+    steps=min(MAX_STEPS,max(1,math.ceil(elapsed/SUB_STEP))); h=elapsed/steps
     k0,z0=700,1.0
     if style==PD: k0,z0=900,1.0
     elif style==DIRL: k0,z0=700,0.9

@@ -24,13 +24,13 @@ def run_random(style, fps, seed, presses=300):
 # 1. every style returns exactly to rest after random mashing at several frame rates (no drift, nothing left visible)
 for style in range(10):
     ok = True; worst = 0.0
-    for fps in (30, 60, 120, 144, 240):
+    for fps in (15, 20, 30, 60, 120, 144, 240):
         for seed in range(3):
             r = run_random(style, fps, seed * 7 + style)
             bad = (not all(r.resting)) or any(abs(v) > 0 for v in r.px + r.py + r.ang) or any(abs(v - 1) > 0 for v in r.sx + r.sy) \
                   or any(r.eact) or any(t >= 0 for t in r.rt) or any(abs(v - 1) > 0 for v in r.csc + r.al)
             if bad: ok = False
-    check(f"rest-exact after 300 random presses x5 fps x3 seeds: {NAMES[style]}", ok)
+    check(f"rest-exact after 300 random presses x7 fps (15-240) x3 seeds: {NAMES[style]}", ok)
 
 # 2. peak values are frame-rate independent (within 15%)
 def peak(style, lane, fps):
