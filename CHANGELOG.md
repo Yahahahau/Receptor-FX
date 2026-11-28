@@ -1,4 +1,6 @@
 # Changelog
+## 0.1.11
+- FIX (read from V-Slice Preview source, not run in the game): Main Menu button vanished after returning from Freeplay. New returnedToMenu(): on sub-state close -> exists/alive/visible true, resetCallbacks(), idle anim, enabled, alpha fade-in again, health + placement forced. Health check also restores visible/alive and rebuilds the button if its FlxGraphic isDestroyed. Stock optionsButton alpha is followed only while canInteract == false (entering/leaving), never while the menu is interactive.
 ## 0.1.10
 - Mod Menu icon (_polymod_icon.png, owner's art). Release folder inside the zip is "Receptor FX v<version>" (tools/package.py), changing every release.
 ## 0.1.9

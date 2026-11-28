@@ -1,4 +1,4 @@
-RECEPTOR FX - Prototype v0.1.10 (experimental)
+RECEPTOR FX - Prototype v0.1.11 (experimental)
 =============================================
 Adds animations to your receptor arrows (the grey arrows you press) in Friday Night Funkin' V-Slice.
 
@@ -40,6 +40,17 @@ STYLES
   LANE CASCADE     - (10) pressing a lane pulses it (~8%); the other lanes answer later the further away they are
                      (50 ms per lane, max ~5%), with smooth scale + slight opacity dip. Visual only.
   Styles 1-5 (OFF ... DIRECTIONAL POP) are unchanged from v0.1.3, same numbers, same saved ids 0-4.
+
+CHANGES IN 0.1.11  (Main Menu button vanished after coming back from Freeplay)
+  - The game gives its own Options / Back buttons a reset (idle pose, fresh input handlers) when the Main Menu comes back
+    on top after Freeplay. Our button never got that reset. Now, the moment the menu is on top again, our button is
+    shown again, set to its idle pose, its input handlers are renewed and it is moved back into its place; it fades in again.
+  - Its health check now also puts it back if it was hidden / not "alive", and builds it again (loading the art again) if
+    the game unloaded the button picture from its cache.
+  - Our button follows the stock Options button's fade only while the menu is entering or leaving. While the menu accepts
+    input a stale stock alpha can no longer keep our button invisible.
+  - NOT TESTED IN THE GAME. The exact cause could not be proven from the game's source, so this is a fix for every cause
+    that source reading found. If it still vanishes, "Last error" in the panel / the log line "[ReceptorFX]" says why.
 
 CHANGES IN 0.1.10  (mod icon, versioned folder)
   - _polymod_icon.png: the mod's icon in the Mod Menu (256 x 256, supplied by the owner).

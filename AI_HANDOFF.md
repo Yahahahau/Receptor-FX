@@ -1,7 +1,7 @@
 # AI HANDOFF - Receptor FX (read this first)
 
 Context file so another AI (e.g. ChatGPT) or developer can continue this project without the original chat.
-Current version: **Prototype v0.1.10**. Last updated 2026-11-28.
+Current version: **Prototype v0.1.11**. Last updated 2026-11-28.
 
 ## 0. The user and how to work with them
 - The owner (GitHub: Yahahahau) writes **Thai**; reply in Thai, keep code/identifiers in English. Works mostly on a **phone** (mobile build of V-Slice), so UI must be touch-friendly.
@@ -54,6 +54,11 @@ Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IM
 - `MainMenuState.canInteract` is a getter backed by `uiStateMachine`. The Options button lives on `camControls` (a FunkinCamera added after the main one). `FlxCamera` defaults to an opaque bgColor. `FunkinSprite.makeSolidColor` shares a cached 2x2 graphic, so the mod uses `FlxSprite.makeGraphic(1,1,color,true)` + scale.
 - HScript: `override` required on module callbacks; no `static`/`final`/`?.`/`??`; instance fields only.
 - Reference sources (not in this repo): FunkinCrew/Funkin (tag v0.8.x; preview/public-playtest commit f0c1d9c) and FunkinCrew/funkin.assets.
+
+## 4e. v0.1.11 notes (button vanishes after Freeplay)
+- Still not reproduced; fix is by source reading only. Facts: Freeplay (Preview) is opened with `Transition.openSubState` -> `FlxStateUtil.openSubStateAtTop`, FlxG.state stays the same MainMenuState; Freeplay has its OWN `camControls` (MusicBeatSubState) removed in its destroy; on close `MainMenuState.closeSubState` resets only the STOCK optionsButton/backButton (idle anim + resetCallbacks). Nothing else of the stock touches our button, so we do the same ourselves in `returnedToMenu()` (called from `tickSpriteButton` when `st.subState` goes non-null -> null).
+- Added: health check restores `visible`/`alive`, rebuilds if `graphic.isDestroyed`; stock alpha followed only when `st.canInteract == false && st.subState == null`.
+- If the owner still sees it vanish: ask for the `[ReceptorFX]` trace lines / panel "Last error".
 
 ## 4b. v0.1.5 notes (button vanishing + low-end)
 - Owner reported again: the Main Menu button disappears every time they come back to the menu (after songs/Freeplay). **Root cause still unproven.** Facts established from source:

@@ -22,7 +22,7 @@ import funkin.util.ReflectUtil;
 import funkin.util.TouchUtil;
 
 /**
- * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.10)
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.11)
  *
  * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
  *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
@@ -102,6 +102,7 @@ class ReceptorFXMenu extends Module
 	var spriteBtn:Dynamic = null;
 	var spriteMode:Int = -1; // -1 not decided yet, 1 sprite button, 0 text button
 	var spriteFailures:Int = 0;
+	var subWasOpen:Bool = false; // a sub-state (Freeplay, a prompt...) was on top of the menu last tick
 	var buttonAge:Float = 0;
 	var frontCooldown:Float = 0;
 	var frontMoves:Int = 0;
@@ -314,6 +315,7 @@ class ReceptorFXMenu extends Module
 	{
 		if (panel != null) teardownPanel(false);
 		spriteBtn = null; // it belonged to the old state, which destroyed it
+		subWasOpen = false;
 
 		buttonState = null;
 		buttonCam = null;
@@ -460,6 +462,11 @@ class ReceptorFXMenu extends Module
 				if (spriteMode == 0) return;
 			}
 
+			// Coming back from Freeplay (or any other sub-state): the game resets ITS buttons now, so we do the same with ours.
+			var subOpen:Bool = (st.subState != null);
+			if (subWasOpen && !subOpen) returnedToMenu(st);
+			subWasOpen = subOpen;
+
 			if (spriteBtn != null)
 			{
 				var ok:Bool = (buttonState == st) && spriteBtn.exists;
@@ -470,6 +477,20 @@ class ReceptorFXMenu extends Module
 					ok = buttonCam != null && FlxG.cameras.list.indexOf(buttonCam) >= 0;
 					if (ok && st.members.indexOf(spriteBtn) < 0) st.add(spriteBtn);
 					if (ok && (spriteBtn.cameras == null || spriteBtn.cameras.length == 0 || spriteBtn.cameras[0] != buttonCam)) spriteBtn.cameras = [buttonCam];
+
+					// The art itself was thrown out of the game's picture cache -> build the button again (it loads the art again).
+					if (ok && spriteBtn.graphic != null && spriteBtn.graphic.isDestroyed == true)
+					{
+						ok = false;
+						reportMenuError("Button art was unloaded by the game, building the button again.");
+					}
+
+					// Nobody but the panel hides this button, and the panel is closed when we get here.
+					if (ok)
+					{
+						if (spriteBtn.visible != true) spriteBtn.visible = true;
+						if (spriteBtn.alive != true) spriteBtn.alive = true;
+					}
 				}
 				if (!ok) dropSpriteButton();
 			}
@@ -499,11 +520,15 @@ class ReceptorFXMenu extends Module
 			spriteBtn.active = canUse || confirming;
 			spriteBtn.enabled = spriteBtn.active;
 
+			// Follow the stock button's fade only while the menu is entering/leaving (it fades the button out when leaving).
+			// While the menu accepts input the stock alpha is ignored, so a stale value can never keep our button invisible.
 			var stock:Dynamic = null;
+			var menuBusy:Bool = false;
 			try { stock = st.optionsButton; } catch (e2:Dynamic) {}
+			try { menuBusy = (st.canInteract == false) && st.subState == null; } catch (e3:Dynamic) {}
 			buttonFade += (1 - buttonFade) * (1 - Math.exp(-9 * elapsed));
 			var a:Float = buttonFade;
-			if (stock != null && stock != spriteBtn && stock.alpha < a) a = stock.alpha;
+			if (menuBusy && stock != null && stock != spriteBtn && stock.alpha < a) a = stock.alpha;
 			spriteBtn.alpha = a;
 
 			if (canUse && FlxG.keys != null && FlxG.keys.justPressed.M) openPanel();
@@ -516,6 +541,30 @@ class ReceptorFXMenu extends Module
 			retryTimer = 0.3;
 			if (spriteFailures >= 3) spriteMode = 0;
 		}
+	}
+
+	/**
+	 * The menu is on top again after a sub-state (Freeplay...). The game puts its own Options / Back buttons back to
+	 * "idle" with fresh input handlers at this moment - we do the same for ours, show it again and move it back into place.
+	 */
+	function returnedToMenu(st:Dynamic):Void
+	{
+		healthTimer = 1; // run the health check right now
+		layoutTimer = 99; // and the placement
+		openBlock = 3;
+		buttonFade = 0; // fades in again, so it is clearly "back"
+		if (spriteBtn == null) return;
+		try
+		{
+			spriteBtn.exists = true;
+			spriteBtn.alive = true;
+			spriteBtn.visible = true;
+			spriteBtn.resetCallbacks();
+			spriteBtn.animation.play("idle");
+			spriteBtn.enabled = true;
+			spriteBtn.alpha = 0;
+		}
+		catch (e:Dynamic) { reportMenuError("Could not reset the button after the sub-state: " + e); }
 	}
 
 	function createSpriteButton(st:Dynamic):Void
@@ -1516,7 +1565,7 @@ class ReceptorFXMenu extends Module
 		title.scrollFactor.set(0, 0);
 		addAnim(title, 0, -50, 0.0, 1);
 
-		var sub = makeText(safeL, 28 + title.height + 4, safeR - safeL, "Prototype v0.1.10 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		var sub = makeText(safeL, 28 + title.height + 4, safeR - safeL, "Prototype v0.1.11 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
 		addAnim(sub, 0, -30, 0.08, 1);
 
 		var rowY:Float = sub.y + sub.height + 22;
