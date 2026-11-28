@@ -1,7 +1,7 @@
 # AI HANDOFF - Receptor FX (read this first)
 
 Context file so another AI (e.g. ChatGPT) or developer can continue this project without the original chat.
-Current version: **Prototype v0.1.7**. Last updated 2026-11-28.
+Current version: **Prototype v0.1.8**. Last updated 2026-11-28.
 
 ## 0. The user and how to work with them
 - The owner (GitHub: Yahahahau) writes **Thai**; reply in Thai, keep code/identifiers in English. Works mostly on a **phone** (mobile build of V-Slice), so UI must be touch-friendly.
@@ -65,6 +65,8 @@ Style ids: 0 OFF, 1 PRESS DOWN, 2 DIRECTIONAL, 3 BOUNCE, 4 DIRECTIONAL POP, 5 IM
 - The owner uses **Mobile Like PC** (MLPC, Apache-2.0) and sent it as a reference. MLPC builds its "ARROWS" button with `Type.createInstance(FunkinOptionsButton, [x, y, callback, instant])`, replaces `frames` with its own Sparrow atlas (idle/hold/confirm), adds it to `FlxG.state` on `state.camControls`, places it at `optionsButton.y - height - 15`, mirrors the stock button's alpha, sets `active/enabled = canInteract || confirming`, and on return calls `resetCallbacks()` + `animation.play("idle")`. It builds on `onStateChangeEnd` (targetState isOfType MainMenuState) and removes on `onStateChangeBegin`.
 - Receptor FX does the same (`tickSpriteButton`, `createSpriteButton`, `placeSpriteButton`, `dropSpriteButton` in ReceptorFXMenu.hxc) but keeps its own health checks, and stacks above MLPC's button instead of overlapping it. Class path: 0.8.x `funkin.mobile.ui.mainmenu.FunkinOptionsButton`, P4 `funkin.touch.ui.FunkinOptionsButton`. Fallback: v0.1.5 text button (`spriteMode = 0`).
 - Do not copy MLPC art/code into this repo; only the technique.
+- **v0.1.8:** the owner supplied their own animated button ("Button Motion.zip", 96 frames, label MOTION, 8410x6817 - too big for phone GPUs). `tools/button_art/repack_motion.py <src> "Receptor FX/images/receptorfx" 0.28` makes `motionButton.png/.xml` (2400x2578, 287x287 frames, names idle/hold/confirm). `make_button.py` is now only a generator for a placeholder. Animations: idle loops, hold loops, confirm once.
+- **Position rule (owner requirement: the button must stay close to the screen edge like MLPC's):** `placeSpriteButton` = MLPC's formula (x centred on the stock Options button, y = its top - h - 15), climbs above other mods' buttons in the same column, shrinks (x0.88, <= 8 times) when the column is full, and only as a last resort goes right of the Options button. Never reintroduce 'go right first'. Mock: `docs/v0.1.8_button_layout_mock.png`. Untested in the game.
 
 ## 4d. v0.1.7 box skins, themes, drag scrolling, masked list (owner's Box ui)
 - Art: the owner drew 4 rounded boxes (`shared/images/receptorfx/boxui.png/.xml`, from "Box ui.zip", made with Hat Packer). Cells are 258x258 with the picture 256x256 at +1 px; Type-A (x0,y258) dark fill/white outline, Type-B (x0,y0) fill 211, Type-C (x258,y0) white fill/dark outline, Type-D (x516,y0) fill 219. Constants `BOX_X/BOX_Y/BOX_PAD/BOX_ART/BOX_CORNER(48)` in ReceptorFXMenu.hxc. **Keep all four**; the owner wants them for future UI.

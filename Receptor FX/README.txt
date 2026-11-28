@@ -1,4 +1,4 @@
-RECEPTOR FX - Prototype v0.1.7 (experimental)
+RECEPTOR FX - Prototype v0.1.8 (experimental)
 =============================================
 Adds animations to your receptor arrows (the grey arrows you press) in Friday Night Funkin' V-Slice.
 
@@ -37,6 +37,19 @@ STYLES
   LANE CASCADE     - (10) pressing a lane pulses it (~8%); the other lanes answer later the further away they are
                      (50 ms per lane, max ~5%), with smooth scale + slight opacity dip. Visual only.
   Styles 1-5 (OFF ... DIRECTIONAL POP) are unchanged from v0.1.3, same numbers, same saved ids 0-4.
+
+CHANGES IN 0.1.8  (Main Menu button: your own art, and it stays at the screen edge)
+  - Position: now worked out exactly like Mobile Like PC's ARROWS button - in the column of the game's Options button, at
+    the LEFT EDGE, centred on it, 15 px above it. Another mod's button already there (MLPC uses the very same spot) ->
+    ours goes above it, still in the same edge column. If the column has no room left, the button is made smaller (x0.88
+    per step, down to about 40%) instead of jumping to the right of the Options button as before. Only if even that
+    fails does it go right of the Options button. Things that can't be seen (alpha < 5%) or are bigger than 35% of the
+    screen width / 50% of its height are no longer treated as obstacles.
+  - Art: your "Button Motion" animation (65-frame looping idle, 3-frame looping hold, 28-frame confirm). The original sheet
+    is 8410 x 6817 px, wider than the 8192 px many phone GPUs can load (and ~230 MB in memory), so it is re-packed by
+    tools/button_art/repack_motion.py into 2400 x 2578 px with 287 x 287 frames (the same size as the game's Options
+    button art at the same 0.7 scale). Re-run it with another scale if you want a different size.
+  - Mock of the layout (not a game capture): docs/v0.1.8_button_layout_mock.png.
 
 CHANGES IN 0.1.7  (hand-drawn boxes, colour themes, finger-drag scrolling, masked list)
   - The settings panel is drawn with your four hand-drawn boxes (images/receptorfx/boxui.png + .xml, "Box ui").

@@ -1,4 +1,8 @@
 # Changelog
+## 0.1.8
+- Main Menu button position = Mobile Like PC's rule: left-edge column of the stock Options button, centred, 15 px above it; stacks above other mods' buttons in the same column; if the column is full it SHRINKS (x0.88 steps to ~40%) instead of moving right; invisible/huge sprites are no longer obstacles.
+- Button art replaced by the owner's "Button Motion" animation (idle 65 / hold 3 / confirm 28 frames), re-packed from 8410x6817 to 2400x2578 (287x287 frames) by tools/button_art/repack_motion.py. idle/hold now loop.
+- tools/button_art/render_button_layout_mock.py + docs/v0.1.8_button_layout_mock.png (mock, not a capture). Not run in the game.
 ## 0.1.7
 - Settings panel uses the owner's 4 hand-drawn boxes (Box ui, shared/images/receptorfx/boxui.png/.xml) as baked 9-slices, all four kept as constants (BOX_X/BOX_Y + roles) for future screens; plain-box fallback.
 - 6 colour themes (vivid, ~80% opaque cards, grey background picture tinted), swatch strip + key C, saved as `theme` in the mod options (old saves load, default 0).

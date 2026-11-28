@@ -23,7 +23,7 @@ import funkin.util.ReflectUtil;
 import funkin.util.TouchUtil;
 
 /**
- * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.7)
+ * RECEPTOR FX — Main Menu button + settings panel (Prototype v0.1.8)
  *
  * - Adds a "RECEPTOR FX" button on the LEFT side of the Main Menu. Its position is worked out from the
  *   sprites that are actually on screen (menu items, mobile buttons, other mods' sprites), never a fixed spot.
@@ -541,8 +541,9 @@ class ReceptorFXMenu extends Module
 		var self = this;
 		var btn:Dynamic = Type.createInstance(cls, [0, 0, function() { self.onSpriteButtonConfirmed(); }, false]);
 		btn.frames = atlas;
-		btn.animation.addByPrefix("idle", "idle", 24, false);
-		btn.animation.addByPrefix("hold", "hold", 24, false);
+		// The owner's art (v0.1.8): a looping idle (65 frames), a looping hold (3) and a one-shot confirm (28).
+		btn.animation.addByPrefix("idle", "idle", 24, true);
+		btn.animation.addByPrefix("hold", "hold", 24, true);
 		btn.animation.addByPrefix("confirm", "confirm", 24, false);
 		btn.animation.play("idle");
 		btn.scale.set(SPRITE_SCALE, SPRITE_SCALE);
@@ -573,32 +574,33 @@ class ReceptorFXMenu extends Module
 	}
 
 	/**
-	 * Above the stock Options button (same column, centred on it). If another mod already has a button there
-	 * (for example Mobile Like PC's ARROWS button), go above that one too; if the column is full, to the right
-	 * of the Options button; without an Options button (controller in use), bottom-left of the safe area.
+	 * Same spot as Mobile Like PC's ARROWS button: in the stock Options button's column at the LEFT EDGE of the screen,
+	 * centred on it, one gap (15 px) above it. Another mod's button already there (Mobile Like PC puts its own in the
+	 * very same place) -> we go above it, still in the same edge column. If the column has no more room we make the
+	 * button a little smaller (down to ~40%) instead of moving it away from the edge. Only when even that fails does it
+	 * go to the right of the Options button. Without an Options button (controller in use): bottom-left, like MLPC.
 	 */
 	function placeSpriteButton(st:Dynamic):Void
 	{
 		if (spriteBtn == null) return;
 		var cam:Dynamic = buttonCam;
-		var w:Float = spriteBtn.width;
-		var h:Float = spriteBtn.height;
 		var gap:Float = 15;
 		var safeLeft:Float = MARGIN + FullScreenScaleMode.gameCutoutSize.x / 2;
 
-		// Everything else drawn on the control camera (and small sprites on other cameras) is an obstacle.
+		// Other things drawn on the control camera (and small sprites on other cameras) are obstacles, but only
+		// button-sized ones that can actually be seen.
 		var obstacles:Array<Dynamic> = [];
 		var stock:Dynamic = null;
 		try { stock = st.optionsButton; } catch (e:Dynamic) {}
 		for (member in st.members)
 		{
-			if (member == null || member == spriteBtn) continue;
+			if (member == null || member == spriteBtn || member == stock) continue;
 			if (!Std.isOfType(member, FlxSprite)) continue;
-			if (!member.exists || !member.visible) continue;
+			if (!member.exists || !member.visible || member.alpha < 0.05) continue;
 			var mc:Dynamic = (member.camera != null) ? member.camera : cam;
 			var r = screenRect(member, mc);
 			if (r == null) continue;
-			if (r.w > FlxG.width * 0.6 || r.h > FlxG.height * 0.6) continue;
+			if (r.w > FlxG.width * 0.35 || r.h > FlxG.height * 0.5) continue;
 			obstacles.push(r);
 		}
 		var items:Array<Dynamic> = getMenuItems();
@@ -608,29 +610,61 @@ class ReceptorFXMenu extends Module
 			if (ir != null) obstacles.push(ir);
 		}
 
-		var x:Float = safeLeft;
-		var y:Float = FlxG.height - 210 - h - gap;
+		// The column: centre line and bottom (top of the stock Options button).
 		var sr:Dynamic = (stock != null && stock.visible) ? screenRect(stock, stock.camera != null ? stock.camera : cam) : null;
-		if (sr != null)
-		{
-			x = sr.x + (sr.w - w) / 2;
-			y = sr.y - h - gap;
-		}
-		if (x < safeLeft) x = safeLeft;
+		var centre:Float = (sr != null) ? (sr.x + sr.w / 2) : (35 + 268 * 0.7 / 2);
+		var bottom:Float = (sr != null) ? sr.y : (FlxG.height - 210);
 
-		// Climb above whatever is in the way.
-		var guard:Int = 0;
-		var hit:Dynamic = firstHit(x, y, w, h, obstacles);
-		while (hit != null && guard < 12)
+		var sc:Float = SPRITE_SCALE;
+		var x:Float = 0;
+		var y:Float = 0;
+		var w:Float = 0;
+		var h:Float = 0;
+		var placed:Bool = false;
+		var tries:Int = 0;
+		while (tries < 8 && !placed)
 		{
-			y = hit.y - h - gap;
-			hit = firstHit(x, y, w, h, obstacles);
-			guard++;
+			if (Math.abs(spriteBtn.scale.x - sc) > 0.001)
+			{
+				spriteBtn.scale.set(sc, sc);
+				spriteBtn.updateHitbox();
+			}
+			w = spriteBtn.width;
+			h = spriteBtn.height;
+			x = centre - w / 2;
+			if (x < safeLeft) x = safeLeft;
+			y = bottom - h - gap;
+
+			// Climb above whatever is in the way (staying in the same column).
+			var guard:Int = 0;
+			var hit:Dynamic = firstHit(x, y, w, h, obstacles);
+			while (hit != null && guard < 12)
+			{
+				y = hit.y - h - gap;
+				hit = firstHit(x, y, w, h, obstacles);
+				guard++;
+			}
+
+			if (y >= MARGIN && hit == null) placed = true;
+			else
+			{
+				sc = sc * 0.88;
+				tries++;
+			}
 		}
 
-		if (y < MARGIN || hit != null)
+		if (!placed)
 		{
-			// Column is full: right of the Options button, or anywhere free on the left edge.
+			// Last resort: full size again, to the right of the Options button, or anywhere free.
+			if (Math.abs(spriteBtn.scale.x - SPRITE_SCALE) > 0.001)
+			{
+				spriteBtn.scale.set(SPRITE_SCALE, SPRITE_SCALE);
+				spriteBtn.updateHitbox();
+			}
+			w = spriteBtn.width;
+			h = spriteBtn.height;
+			x = safeLeft;
+			y = bottom - h - gap;
 			if (sr != null)
 			{
 				x = sr.x + sr.w + gap;
@@ -1495,7 +1529,7 @@ class ReceptorFXMenu extends Module
 		title.scrollFactor.set(0, 0);
 		addAnim(title, 0, -50, 0.0, 1);
 
-		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.7 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
+		var sub = makeText(safeL, 28 + title.height + 4, leftW + 40, "Prototype v0.1.8 - pick how your arrows react when you press them.", 16, 0xFFFFFFFF, 1.5);
 		addAnim(sub, 0, -30, 0.08, 1);
 
 		var rowY:Float = sub.y + sub.height + 22;
